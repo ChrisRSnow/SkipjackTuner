@@ -131,9 +131,17 @@ which saves a WAV of a room's noise for the corpus's phone conditions.
 - `theory/` — plain Kotlin, unit-tested on the JVM: `Pitch.kt` (the detector,
   tracker and readings), `SwiftF0.kt` (the second opinion), `Instruments.kt`
   (what it tunes), `Tuning.kt`, `Note.kt`, `PluckSynth.kt` (the reference tones).
-- `ui/Tuner.kt` — the screen. `MainActivity.kt`, `AndroidAudioInput.kt` (the
+- `ui/` — three layers kept apart:
+  - `TunerEngine.kt` orchestrates: the microphone feeding the tracker and the
+    strobe on its own thread, publishing what they read as state.
+  - `TunerSettings.kt` holds the settings: `TunerSettingsRepository` (the one
+    place that knows how they're stored) and `TunerViewModel` (what the screen
+    is set to, saved as it changes).
+  - `Tuner.kt` draws the screen from those two and nothing else.
+- `MainActivity.kt` wires the platform in: `AndroidAudioInput.kt` (the
   unprocessed bottom microphone where a phone has one), `AndroidAudioOutput.kt`,
-  `AndroidTunerLog.kt` (debug builds only).
+  `AndroidTunerLog.kt` (debug builds only), and the preferences behind the
+  repository.
 - `tools/` — `tuner_corpus.py`, `phone_run.py`, `swiftf0_export.py` (writes the
   SwiftF0 weights and a test fixture from the published model), `icon.py`.
 

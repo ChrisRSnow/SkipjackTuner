@@ -19,7 +19,7 @@ object Instruments {
         InstrumentGroup("Double bass", listOf(TunerInstruments.all[2])),
     )
 
-    val all: List<Tuning> get() = groups.flatMap { it.tunings }
+    val all: List<Tuning> = groups.flatMap { it.tunings }
 
     fun groupOf(tuning: Tuning): InstrumentGroup? = groups.firstOrNull { tuning in it.tunings }
 

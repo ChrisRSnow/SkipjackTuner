@@ -84,8 +84,8 @@ class MicRecording(
         file
     }
 
-    /** A name to save it under: neckscape-mic-20261210-1432.wav. */
-    val fileName: String get() = "neckscape-mic-${started.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))}.wav"
+    /** A name to save it under: skipjack-mic-20261210-1432.wav. */
+    val fileName: String get() = "skipjack-mic-${started.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))}.wav"
 
     companion object {
         /** 10 minutes: about 100 MB. */
