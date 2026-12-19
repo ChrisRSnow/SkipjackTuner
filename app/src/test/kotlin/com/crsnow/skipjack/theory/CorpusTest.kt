@@ -1,0 +1,438 @@
+package com.crsnow.skipjack.theory
+
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.pow
+
+/**
+ * Scores the tuner on real plucked notes: the corpus that tools/tuner_corpus.py builds
+ * from public recordings, each note's pitch measured offline (README, "Tuner corpus").
+ * Opt-in, as the corpus is a few GB that isn't in the repo:
+ *
+ *   ./gradlew :app:testDebugUnitTest --tests '*CorpusTest*' --rerun -Pskipjack.corpus=<dir>
+ *
+ * (-Pskipjack.corpus.conditions=studio,phone picks conditions; -Pskipjack.corpus.sensitivity=<dB>
+ * sets the tracker's [PitchTracker.overFloorDb]; -Pskipjack.corpus.noise=<file> takes another room's
+ * noise for the phone conditions, such as a WAV from the debug build's Record the microphone;
+ * -Pskipjack.corpus.lead=<s> gives every note that long of its room first, time to learn the room's
+ * steady tones; -Pskipjack.corpus.roomtones=ignore sets [PitchTracker.ignoreRoomTones]; -Pskipjack.corpus.swiftf0=off
+ * leaves out SwiftF0's opinion, .vetoearly=<p> and .veto=<p> set how sure it must be, .confirm=1 sets
+ * [PitchTracker.confirmRelief].)
+ *
+ * Each note goes through a fresh [PitchTracker] set for its instrument, under each
+ * [Condition], and every reading is compared with the measured pitch of the audio it
+ * came from. The report is printed and written to <dir>/results/.
+ *
+ * Given a run of tools/phone_run.py instead (its prepared/ has played.txt), the notes are
+ * as a phone heard them over a speaker: `as-heard` replays them as recorded, and `live`
+ * scores what the app itself showed meanwhile (live.tsv, set for the instrument it was on).
+ */
+class CorpusTest {
+    private val rate = 44100
+    private val hop = PitchTracker.HOP
+    private val sensitivity = System.getProperty("skipjack.corpus.sensitivity")?.toDouble()
+    private val leadSeconds = System.getProperty("skipjack.corpus.lead")?.toDouble()
+    private val ignoreRoomTones = System.getProperty("skipjack.corpus.roomtones") == "ignore"
+    private val secondOpinion = System.getProperty("skipjack.corpus.swiftf0") != "off"
+    private val vetoEarly = System.getProperty("skipjack.corpus.vetoearly")?.toDouble()
+    private val veto = System.getProperty("skipjack.corpus.veto")?.toDouble()
+    private val confirmRelief = System.getProperty("skipjack.corpus.confirm") == "1"
+
+    data class Note(
+        val id: String, val split: String, val source: String, val instrument: String, val lowestHz: Double,
+        val labelMidi: Int, val refHz: Double, val bandLow: Double, val bandHigh: Double, val ambiguous: Boolean,
+        val onset: Double, val contourT0: Double, val contourDt: Double, val contour: DoubleArray,
+    ) {
+        val group get() = "$source $instrument"
+    }
+
+    /** How a note reaches the tuner; [lead]: a second of silence before it (a phone's recording has its room instead). */
+    data class Condition(val name: String, val levelDbfs: Double?, val micHz: Double?, val noise: Boolean, val lead: Boolean = true)
+
+    private val conditions = listOf(
+        // As recorded: a studio mic, the recording's own level and room.
+        Condition("studio", null, null, false),
+        // A phone at arm's length: bass rolled off below 100 Hz (an assumption, not measured),
+        // the note's loudest 50 ms at -35 dBFS, over the 8 Pro's own recorded room noise.
+        Condition("phone", -35.0, 100.0, true),
+        // The same, quieter: about where this afternoon's speaker tests reached the phone.
+        Condition("phone-quiet", -50.0, 100.0, true),
+    )
+
+    @Test
+    fun corpus() {
+        val dir = System.getProperty("skipjack.corpus")?.let { File(it, "prepared") }
+        assumeTrue("no corpus given (-Pskipjack.corpus=<dir>)", dir != null && File(dir, "manifest.tsv").exists())
+        dir!!
+        val notes = load(dir)
+        val noise = (System.getProperty("skipjack.corpus.noise")?.let(::File) ?: File(dir.parentFile, "noise-8pro.f32"))
+            .takeIf { it.exists() }?.let { if (it.extension.equals("wav", ignoreCase = true)) readWav(it) else readF32(it) }
+        val only = System.getProperty("skipjack.corpus.conditions")?.split(",")?.toSet()
+        val out = File(dir.parentFile, "results").apply { mkdirs() }
+        val report = StringBuilder()
+        val played = File(dir, "played.txt").takeIf { it.exists() }?.readLines()
+            ?.mapNotNull { line -> line.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }?.toMap()
+        val conditions = if (played == null) this.conditions else listOf(Condition("as-heard", null, null, false, lead = false))
+        if (played != null) {
+            report.append("A phone run: ${played.entries.joinToString(", ") { "${it.key} ${it.value}" }}\n\n")
+            val live = loadLive(dir)
+            val lowest = played.getValue("app_lowest_hz").toDouble()
+            val results = notes.mapNotNull { n -> live[n.id]?.let { score(n.copy(lowestHz = lowest), it, readF32(File(dir, "notes/${n.id}.f32"))) } }
+            val c = Condition("live (the app, set for ${played["app_instrument"]})", null, null, false, lead = false)
+            report.append(summary(c, results)).append('\n')
+            File(out, "live.tsv").writeText(perNote(results))
+        }
+        val pool = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors())
+        try {
+            for (c in conditions) {
+                if (only != null && c.name !in only) continue
+                if (c.noise && noise == null) continue
+                val results = pool.invokeAll(notes.map { n -> java.util.concurrent.Callable { run(dir, n, c, noise) } }).map { it.get() }
+                report.append(summary(c, results)).append('\n')
+                File(out, "${c.name}.tsv").writeText(perNote(results))
+                File(out, "${c.name}-early.tsv").writeText(earlyReadings(results))
+                File(out, "${c.name}-wrong.tsv").writeText(wrongReadings(results))
+            }
+        } finally {
+            pool.shutdown()
+        }
+        File(out, "report.txt").writeText(report.toString())
+        println(report)
+    }
+
+    // ---------------------------------------------------------------- running
+
+    /** [sure]: whether the tracker called it settled (null where unknown: an older app's log). */
+    class Reading(val t: Double, val hz: Double?, val sure: Boolean? = null)
+
+    /** [faded]: for each scored reading, how many dB the note had fallen from its loudest. */
+    class Result(
+        val note: Note, val readings: List<Reading>, val scored: List<Double?>, val early: List<Double?>, val settle: Double?,
+        val faded: List<Double> = emptyList(), val wrong: List<Triple<Double, Double, Double>> = emptyList(),
+        val sure: List<Boolean?> = emptyList(),
+    )
+
+    private fun run(dir: File, n: Note, c: Condition, noise: FloatArray?): Result {
+        val clip = readF32(File(dir, "notes/${n.id}.f32"))
+        // A second of the recording's own room first (the sound before the pluck, played back and forth),
+        // so the tracker starts from the quiet it would have been listening to, not from digital silence.
+        val lead = leadSeconds?.let { (it * rate).toInt() } ?: if (c.lead) rate else 0
+        val room = ((n.onset - 0.05) * rate).toInt().coerceIn(1, clip.size)
+        val x = FloatArray(lead + clip.size)
+        val gain = c.levelDbfs?.let { 10.0.pow((it - loudestDbfs(clip, (n.onset * rate).toInt())) / 20) } ?: 1.0
+        val mic = c.micHz?.let { Biquad.highPass(it, rate) }
+        for (i in x.indices) {
+            val raw = if (i >= lead) clip[i - lead] else (i % (2 * room)).let { k -> clip[if (k < room) k else 2 * room - 1 - k] }
+            val s = (raw * gain).toFloat()
+            x[i] = mic?.invoke(s) ?: s
+        }
+        if (c.noise && noise != null) {
+            val offset = Math.floorMod(n.id.hashCode(), noise.size)
+            for (i in x.indices) x[i] += noise[(offset + i) % noise.size]
+        }
+        val tracker = PitchTracker(rate, n.lowestHz)
+        sensitivity?.let { tracker.overFloorDb = it }
+        tracker.ignoreRoomTones = ignoreRoomTones
+        tracker.secondOpinion = secondOpinion
+        vetoEarly?.let { tracker.vetoEarlyConfidence = it }
+        veto?.let { tracker.vetoConfidence = it }
+        tracker.confirmRelief = confirmRelief
+        val readings = ArrayList<Reading>()
+        var i = 0
+        while (i + hop <= x.size) {
+            tracker.feed(x.copyOfRange(i, i + hop))
+            i += hop
+            readings += Reading((i - lead).toDouble() / rate, tracker.hz, tracker.sure)
+        }
+        return score(n, readings, clip)
+    }
+
+    /** Each reading's error in cents from the measured pitch, null for no reading; early ones apart. */
+    private fun score(n: Note, readings: List<Reading>, clip: FloatArray): Result {
+        val loudest = loudestDbfs(clip, (n.onset * rate).toInt())
+        val frame = PitchDetector.frameFor(n.lowestHz).toDouble() / rate
+        // The readings count once a whole frame of the note is in, plus two hops of steadying;
+        // the reference is the measured pitch over the audio the reading came from.
+        val from = n.onset + frame + 2.0 * hop / rate
+        val lastValid = n.contour.indices.lastOrNull { !n.contour[it].isNaN() }?.let { n.contourT0 + it * n.contourDt } ?: return Result(n, readings, emptyList(), emptyList(), null)
+        val scored = ArrayList<Double?>()
+        val sure = ArrayList<Boolean?>()
+        val faded = ArrayList<Double>()
+        val early = ArrayList<Double?>()
+        val errors = ArrayList<Pair<Double, Double?>>()
+        for (r in readings) {
+            if (r.t < n.onset || r.t > lastValid) continue
+            val ref = reference(n, r.t - frame - 2.0 * hop / rate, r.t) ?: continue
+            val err = r.hz?.let { bandError(n, it, ref) }
+            errors += r.t to err
+            if (r.t < from) early += err else {
+                scored += err
+                sure += r.sure
+                val end = (r.t * rate).toInt().coerceIn(2205, clip.size)
+                faded += loudest - levelDbfs(clip, end - 2205, end)
+            }
+        }
+        // Settled: the first reading within 3 cents with every one in the next 0.3 s too.
+        val settle = errors.indices.firstOrNull { k ->
+            val t = errors[k].first
+            errors.drop(k).takeWhile { it.first <= t + 0.3 }.all { e -> e.second?.let { abs(it) <= 3 } == true }
+        }?.let { errors[it].first - n.onset }
+        // Every wrong reading: when, as a ratio to the note, and how far the note had faded by then.
+        val wrong = readings.filter { r -> r.t >= n.onset && r.hz != null && abs(cents(r.hz, n.refHz)) > 50 }.map { r ->
+            val end = (r.t * rate).toInt().coerceIn(2205, clip.size)
+            Triple(r.t - n.onset, r.hz!! / n.refHz, loudest - levelDbfs(clip, end - 2205, end))
+        }
+        return Result(n, readings, scored, early, settle, faded, wrong, sure)
+    }
+
+    private fun levelDbfs(x: FloatArray, from: Int, to: Int): Double {
+        var s = 0.0
+        for (j in from until to) s += x[j].toDouble() * x[j]
+        return 10 * log10(s / (to - from) + 1e-24)
+    }
+
+    private fun reference(n: Note, from: Double, to: Double): Double? {
+        val values = ArrayList<Double>()
+        var k = max(0, ((from - n.contourT0) / n.contourDt).toInt())
+        while (k < n.contour.size && n.contourT0 + k * n.contourDt <= to) {
+            if (!n.contour[k].isNaN()) values += n.contour[k]
+            k++
+        }
+        return values.sorted().getOrNull(values.size / 2)
+    }
+
+    /** Cents outside the note's band (the upper series to where its lowest partials put it), 0 inside. */
+    private fun bandError(n: Note, hz: Double, ref: Double): Double {
+        val c = cents(hz, ref)
+        return when {
+            c < n.bandLow -> c - n.bandLow
+            c > n.bandHigh -> c - n.bandHigh
+            else -> 0.0
+        }
+    }
+
+    private fun loudestDbfs(x: FloatArray, from: Int): Double {
+        val w = 2205
+        var best = 0.0
+        var i = from
+        while (i + w <= x.size) {
+            var s = 0.0
+            for (j in i until i + w) s += x[j].toDouble() * x[j]
+            best = max(best, s / w)
+            i += w / 2
+        }
+        return 10 * log10(best + 1e-24)
+    }
+
+    // ---------------------------------------------------------------- reporting
+
+    private class Tally {
+        var notes = 0
+        var readings = 0
+        var good = 0
+        var near = 0
+        var off = 0
+        var wrong = 0
+        var blank = 0
+        var early = 0
+        var earlyWrong = 0
+        var notesWithWrong = 0
+        val settles = ArrayList<Double>()
+        var never = 0
+        /** Scored readings the tracker called settled, and unsettled: [count, within 3 cents, wrong]. */
+        val sure = IntArray(3)
+        val unsure = IntArray(3)
+
+        fun add(r: Result) {
+            notes++
+            var anyWrong = false
+            for ((k, e) in r.scored.withIndex()) {
+                r.sure.getOrNull(k)?.let { s ->
+                    if (e != null) (if (s) sure else unsure).let { a ->
+                        a[0]++
+                        if (abs(e) <= 3) a[1]++
+                        if (abs(e) > 50) a[2]++
+                    }
+                }
+                readings++
+                when {
+                    e == null -> blank++
+                    abs(e) <= 3 -> good++
+                    abs(e) <= 10 -> near++
+                    abs(e) <= 50 -> off++
+                    else -> { wrong++; anyWrong = true }
+                }
+            }
+            for (e in r.early) {
+                early++
+                if (e != null && abs(e) > 50) { earlyWrong++; anyWrong = true }
+            }
+            if (anyWrong) notesWithWrong++
+            if (r.settle != null) settles += r.settle else never++
+        }
+
+        fun pct(k: Int, of: Int) = if (of == 0) "    -" else "%5.1f".format(100.0 * k / of)
+
+        fun row(name: String): String {
+            val s = settles.sorted()
+            fun q(p: Double) = if (s.isEmpty()) "   -" else "%4.2f".format(s[((s.size - 1) * p).toInt()])
+            return "%-26s %5d %s %s %s %s %s   %s %s   %s %s %s".format(
+                name, notes, pct(good, readings), pct(near, readings), pct(off, readings), pct(wrong, readings), pct(blank, readings),
+                pct(earlyWrong, early), pct(notesWithWrong, notes), q(0.5), q(0.9), pct(never, notes),
+            )
+        }
+    }
+
+    private fun summary(c: Condition, results: List<Result>): String {
+        val sb = StringBuilder()
+        sb.append("== ${c.name}: ${results.size} notes\n")
+        sb.append("%-26s %5s %5s %5s %5s %5s %5s   %5s %5s   %4s %4s %5s\n".format(
+            "", "notes", "≤3c", "≤10c", "≤50c", "wrong", "blank", "early", "notes", "set", "tle", "never"))
+        sb.append("%-26s %5s %5s %5s %5s %5s %5s   %5s %5s   %4s %4s %5s\n".format(
+            "", "", "%", "%", "%", "%", "%", "wrong", "wrong", "med", "p90", "%"))
+        val clear = results.filter { !it.note.ambiguous }
+        for ((g, rs) in clear.groupBy { it.note.group }.toSortedMap()) sb.append(Tally().apply { rs.forEach(::add) }.row(g)).append('\n')
+        for (split in listOf("dev", "check")) sb.append(Tally().apply { clear.filter { it.note.split == split }.forEach(::add) }.row("all ($split)")).append('\n')
+        Tally().apply { clear.forEach(::add) }.takeIf { it.sure[0] + it.unsure[0] > 0 }?.let { t ->
+            sb.append("settled readings %s%%: within 3c %s%%, wrong %s%%; unsettled: within 3c %s%%, wrong %s%%\n".format(
+                t.pct(t.sure[0], t.sure[0] + t.unsure[0]).trim(), t.pct(t.sure[1], t.sure[0]).trim(), t.pct(t.sure[2], t.sure[0]).trim(),
+                t.pct(t.unsure[1], t.unsure[0]).trim(), t.pct(t.unsure[2], t.unsure[0]).trim()))
+        }
+        // Where the wrong readings come: how far the note had faded from its loudest.
+        val edges = listOf(10.0, 20.0, 30.0, 40.0, Double.MAX_VALUE)
+        val all = IntArray(edges.size)
+        val bad = IntArray(edges.size)
+        for (r in clear) for ((e, f) in r.scored.zip(r.faded)) {
+            val k = edges.indexOfFirst { f < it }
+            all[k]++
+            if (e != null && abs(e) > 50) bad[k]++
+        }
+        sb.append("wrong by fade from the note's loudest: ")
+        sb.append(edges.indices.joinToString("  ") { k ->
+            val name = if (k == edges.lastIndex) ">40 dB" else "<${edges[k].toInt()} dB"
+            "%s %d/%d".format(name, bad[k], all[k])
+        }).append('\n')
+        val amb = results.filter { it.note.ambiguous }
+        if (amb.isNotEmpty()) sb.append(Tally().apply { amb.forEach(::add) }.row("ambiguous pitch")).append(" (only wrong and blank mean much)\n")
+        // The notes with the most wrong readings, to look into.
+        val worst = results.map { r ->
+            val bad = r.scored.count { it != null && abs(it) > 50 } + r.early.count { it != null && abs(it) > 50 }
+            r to bad
+        }.filter { it.second > 0 }.sortedByDescending { it.second }.take(12)
+        if (worst.isNotEmpty()) {
+            sb.append("most wrong readings:\n")
+            for ((r, bad) in worst) {
+                val heard = r.readings.mapNotNull { it.hz }.filter { abs(cents(it, r.note.refHz)) > 50 }
+                    .map { "%.1f".format(it) }.distinct().take(4)
+                sb.append("  %-48s %6.2f Hz  %2d wrong, e.g. %s\n".format(r.note.id, r.note.refHz, bad, heard.joinToString(" ")))
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun perNote(results: List<Result>): String {
+        val sb = StringBuilder("id\tsplit\tgroup\tref_hz\tambiguous\tscored\tgood\twrong\tblank\tearly_wrong\tsettle_s\tworst_cents\n")
+        for (r in results) {
+            val errs = r.scored.filterNotNull()
+            sb.append(listOf(
+                r.note.id, r.note.split, r.note.group, "%.4f".format(r.note.refHz), r.note.ambiguous, r.scored.size,
+                errs.count { abs(it) <= 3 }, errs.count { abs(it) > 50 }, r.scored.count { it == null },
+                r.early.count { it != null && abs(it) > 50 }, r.settle?.let { "%.3f".format(it) } ?: "",
+                errs.maxByOrNull { abs(it) }?.let { "%+.1f".format(it) } ?: "",
+            ).joinToString("\t")).append('\n')
+        }
+        return sb.toString()
+    }
+
+    /** Every wrong reading (over 50 cents out), as a ratio to the measured pitch, and how far the note had faded. */
+    private fun wrongReadings(results: List<Result>): String {
+        val sb = StringBuilder("id\tgroup\tlabel_midi\tt\tratio\tfaded_db\n")
+        for (r in results) for ((t, ratio, faded) in r.wrong) {
+            sb.append("${r.note.id}\t${r.note.group}\t${r.note.labelMidi}\t${"%.3f".format(t)}\t${"%.4f".format(ratio)}\t${"%.1f".format(faded)}\n")
+        }
+        return sb.toString()
+    }
+
+    /** Every reading in each note's first second, as a ratio to the measured pitch: what the early errors are. */
+    private fun earlyReadings(results: List<Result>): String {
+        val sb = StringBuilder("id\tgroup\tt\tratio\n")
+        for (r in results) for (x in r.readings) {
+            if (x.t < r.note.onset - 0.25 || x.t > r.note.onset + 1.0) continue
+            sb.append("${r.note.id}\t${r.note.group}\t${"%.3f".format(x.t - r.note.onset)}\t${x.hz?.let { "%.4f".format(it / r.note.refHz) } ?: ""}\n")
+        }
+        return sb.toString()
+    }
+
+    // ---------------------------------------------------------------- loading
+
+    private fun load(dir: File): List<Note> {
+        val contours = HashMap<String, Triple<Double, Double, DoubleArray>>()
+        File(dir, "contours.tsv").useLines { lines ->
+            lines.drop(1).forEach { line ->
+                val f = line.split('\t')
+                contours[f[0]] = Triple(f[1].toDouble(), f[2].toDouble(), f[3].split(',').map { if (it == "nan") Double.NaN else it.toDouble() }.toDoubleArray())
+            }
+        }
+        val lines = File(dir, "manifest.tsv").readLines()
+        val col = lines.first().split('\t').withIndex().associate { it.value to it.index }
+        return lines.drop(1).filter { it.isNotBlank() }.mapNotNull { line ->
+            val f = line.split('\t')
+            fun s(name: String) = f[col.getValue(name)]
+            val (t0, dt, contour) = contours[s("id")] ?: return@mapNotNull null
+            Note(
+                s("id"), s("split"), s("source"), s("instrument"), s("lowest_hz").toDouble(), s("label_midi").toInt(),
+                s("ref_hz").toDouble(), s("band_low_cents").toDouble(), s("band_high_cents").toDouble(), s("ambiguous") == "1",
+                s("onset_s").toDouble(), t0, dt, contour,
+            )
+        }
+    }
+
+    /** What the app showed while each note of a phone run played, from its log. */
+    private fun loadLive(dir: File): Map<String, List<Reading>> =
+        File(dir, "live.tsv").readLines().drop(1).filter { it.isNotBlank() }.map { it.split('\t') }
+            .groupBy({ it[0] }, { Reading(it[1].toDouble(), it.getOrNull(2)?.takeIf(String::isNotEmpty)?.toDouble(), it.getOrNull(3)?.takeIf(String::isNotEmpty)?.let { s -> s == "1" }) })
+
+    /** A mono WAV at [rate]: 32-bit float (the tuner's recordings) or 16-bit; of more channels, the first. */
+    private fun readWav(f: File): FloatArray {
+        val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        require(b.getInt(0) == 0x46464952 && b.getInt(8) == 0x45564157) { "$f isn't a WAV file" }
+        var at = 12
+        var format = 0
+        var channels = 1
+        var bits = 0
+        while (at + 8 <= b.limit()) {
+            val id = String(b.array(), at, 4)
+            val size = b.getInt(at + 4)
+            if (id == "fmt ") {
+                format = b.getShort(at + 8).toInt()
+                channels = b.getShort(at + 10).toInt()
+                require(b.getInt(at + 12) == rate) { "$f isn't at $rate Hz" }
+                bits = b.getShort(at + 22).toInt()
+            } else if (id == "data") {
+                val frames = minOf(size, b.limit() - at - 8) / (channels * bits / 8)
+                return FloatArray(frames) { i ->
+                    val p = at + 8 + i * channels * bits / 8
+                    when {
+                        format == 3 && bits == 32 -> b.getFloat(p)
+                        format == 1 && bits == 16 -> b.getShort(p) / 32768f
+                        else -> error("$f: only 32-bit float or 16-bit WAVs")
+                    }
+                }
+            }
+            at += 8 + size + size % 2
+        }
+        error("$f has no audio")
+    }
+
+    private fun readF32(f: File): FloatArray {
+        val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        return FloatArray(b.remaining()).also { b.get(it) }
+    }
+}

@@ -1,0 +1,76 @@
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// Release signing key details live in the untracked keystore.properties at the
+// project root; without it the release build is left unsigned.
+val keystoreProps = rootProject.file("keystore.properties").takeIf { it.exists() }
+    ?.let { f -> Properties().apply { f.inputStream().use(::load) } }
+
+android {
+    namespace = "com.crsnow.skipjack"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.crsnow.skipjack"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (keystoreProps != null) create("release") {
+            storeFile = file(keystoreProps.getProperty("storeFile"))
+            storePassword = keystoreProps.getProperty("storePassword")
+            keyAlias = keystoreProps.getProperty("keyAlias")
+            keyPassword = keystoreProps.getProperty("keyPassword")
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            signingConfig = signingConfigs.findByName("release")
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+// Gradle properties named skipjack.* reach the tests as system properties: the tuner corpus
+// test (CorpusTest) runs only when given the corpus, -Pskipjack.corpus=<dir>.
+tasks.withType<Test>().configureEach {
+    project.properties.filterKeys { it.startsWith("skipjack.") }.forEach { (k, v) -> systemProperty(k, v.toString()) }
+    maxHeapSize = "2g"
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.graphics)
+    implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.compose.material3)
+    debugImplementation(libs.compose.ui.tooling)
+
+    // The theory package is plain Kotlin, so it's all JVM unit-testable.
+    testImplementation(libs.junit)
+}
