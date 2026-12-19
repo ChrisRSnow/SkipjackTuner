@@ -39,9 +39,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -174,8 +171,6 @@ fun TunerScreen(
     onThresholdDb: ((Int) -> Unit)? = null,
     ignoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
     onIgnoreRoomTones: ((Boolean) -> Unit)? = null,
-    strobeView: Boolean = false,
-    onStrobeView: ((Boolean) -> Unit)? = null,
     sweeten: List<Double> = emptyList(),
     onSweeten: ((List<Double>) -> Unit)? = null,
 ) {
@@ -327,8 +322,8 @@ fun TunerScreen(
     }
     var strobeNote by remember(tuning) { mutableStateOf<Double?>(null) }
     LaunchedEffect(noteNow) { if (noteNow != null) strobeNote = noteNow }
-    LaunchedEffect(strobeNote, referenceA, strobeView) {
-        aim.hz = strobeNote?.takeIf { strobeView }?.let { referenceA * 2.0.pow((it - 69) / 12.0) } ?: 0.0
+    LaunchedEffect(strobeNote, referenceA) {
+        aim.hz = strobeNote?.let { referenceA * 2.0.pow((it - 69) / 12.0) } ?: 0.0
     }
     // An unsettled reading (the last few disagree, or one was just set aside) is shown dimmed,
     // and neither ticks a string nor unticks one.
@@ -422,23 +417,19 @@ fun TunerScreen(
                         )
                     }
                 }
-                if (onStrobeView != null) {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        SegmentedButton(selected = !strobeView, onClick = { onStrobeView(false) }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
-                            Text("Needle")
-                        }
-                        SegmentedButton(selected = strobeView, onClick = { onStrobeView(true) }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
-                            Text("Strobe")
-                        }
-                    }
-                }
-                if (strobeView) StrobeBands({ strobeShown.get() }, dim) else CentsMeter(reading?.cents, dim)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = locked == null, onClick = { locked = null }, label = { Text("Auto") })
+                // The needle and the strobe together: the needle for how far off, the strobe for the last fraction of a cent.
+                CentsMeter(reading?.cents, dim)
+                StrobeBands({ strobeShown.get() }, dim)
+                // Small pills: Auto, then each string (tap one to hear it and tune just that one).
+                val pill = Modifier.height(30.dp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = locked == null, onClick = { locked = null }, modifier = pill,
+                        label = { Text("Auto", style = MaterialTheme.typography.labelMedium) })
                     for (s in tuning.midi.indices) {
                         val target = reading?.onString == true && reading.string == s
                         FilterChip(
                             selected = locked == s,
+                            modifier = pill,
                             onClick = {
                                 locked = if (locked == s) null else s
                                 player?.playNote(tuning.midi[s])
@@ -447,6 +438,7 @@ fun TunerScreen(
                             label = {
                                 Text(
                                     tuning.openNote(s) + if (s in tunedNow) " ✓" else "",
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (target) FontWeight.Bold else FontWeight.Normal,
                                     color = if (s in tunedNow) InTune else Color.Unspecified,
                                 )
@@ -454,12 +446,6 @@ fun TunerScreen(
                         )
                     }
                 }
-                Text(
-                    "Tap a string to hear its note and tune just that one; Auto follows whichever you play, " +
-                        "and names any note that isn't near a string (a fretted one) as itself.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 onReferenceA?.let { ReferencePitch(referenceA, it) }
                 onSweeten?.let { change ->
                     Sweetening(tuning, (group?.name ?: tuning.name).lowercase(), perString) { next ->

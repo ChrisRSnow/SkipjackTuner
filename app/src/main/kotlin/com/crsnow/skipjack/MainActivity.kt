@@ -99,7 +99,6 @@ class MainActivity : ComponentActivity() {
             prefs.getInt("thresholdDb", TUNER_THRESHOLD_DB).coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB),
         )
         var ignoreRoomTones by mutableStateOf(prefs.getBoolean("ignoreRoomTones", TUNER_IGNORE_ROOM_TONES))
-        var strobeView by mutableStateOf(prefs.getBoolean("strobe", false))
         // Sweetened tunings, one per instrument type: each string's offset in cents, the top string first.
         fun sweetKey(t: Tuning) = "sweeten." + (Instruments.groupOf(t)?.name ?: t.name)
         fun loadSweet(t: Tuning) = prefs.getString(sweetKey(t), null)?.split(",")?.mapNotNull { it.toDoubleOrNull() } ?: emptyList()
@@ -128,8 +127,6 @@ class MainActivity : ComponentActivity() {
                         },
                         ignoreRoomTones = ignoreRoomTones,
                         onIgnoreRoomTones = { on -> ignoreRoomTones = on; prefs.edit().putBoolean("ignoreRoomTones", on).apply() },
-                        strobeView = strobeView,
-                        onStrobeView = { on -> strobeView = on; prefs.edit().putBoolean("strobe", on).apply() },
                         sweeten = sweeten,
                         onSweeten = { cents ->
                             sweeten = cents

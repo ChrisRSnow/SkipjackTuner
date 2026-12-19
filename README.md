@@ -30,7 +30,7 @@ the needle.
   a small pitch network ported to plain Kotlin (`theory/SwiftF0.kt`). It's too
   coarse to tune by, but where it's sure of a different note the reading is held
   back, which removes up to a third of the wrong readings.
-- **A true phase strobe** (*Needle* / *Strobe* at the top): the sound's phase against
+- **A true phase strobe**, under the needle: the sound's phase against
   a reference at the target note, as a mechanical strobe's lamp against its disc, so it
   stands still when in tune and drifts right when sharp, left when flat. Every note
   drifts as fast as an A4 would for the same cents. The note band follows the first
