@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.crsnow.skipjack.theory.Instruments
+import com.crsnow.skipjack.theory.Tuning
 import com.crsnow.skipjack.ui.FileSaver
 import com.crsnow.skipjack.ui.LocalAudioInput
 import com.crsnow.skipjack.ui.LocalFileSaver
@@ -98,6 +99,11 @@ class MainActivity : ComponentActivity() {
             prefs.getInt("thresholdDb", TUNER_THRESHOLD_DB).coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB),
         )
         var ignoreRoomTones by mutableStateOf(prefs.getBoolean("ignoreRoomTones", TUNER_IGNORE_ROOM_TONES))
+        var strobeView by mutableStateOf(prefs.getBoolean("strobe", false))
+        // Sweetened tunings, one per instrument type: each string's offset in cents, the top string first.
+        fun sweetKey(t: Tuning) = "sweeten." + (Instruments.groupOf(t)?.name ?: t.name)
+        fun loadSweet(t: Tuning) = prefs.getString(sweetKey(t), null)?.split(",")?.mapNotNull { it.toDoubleOrNull() } ?: emptyList()
+        var sweeten by mutableStateOf(loadSweet(tuning))
         setContent {
             SkipjackTheme {
                 CompositionLocalProvider(
@@ -109,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     TunerScreen(
                         tuning = tuning,
-                        onTuning = { tuning = it; prefs.edit().putString("tuning", it.name).apply() },
+                        onTuning = { tuning = it; sweeten = loadSweet(it); prefs.edit().putString("tuning", it.name).apply() },
                         referenceA = referenceA,
                         onReferenceA = { hz ->
                             referenceA = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)
@@ -122,6 +128,15 @@ class MainActivity : ComponentActivity() {
                         },
                         ignoreRoomTones = ignoreRoomTones,
                         onIgnoreRoomTones = { on -> ignoreRoomTones = on; prefs.edit().putBoolean("ignoreRoomTones", on).apply() },
+                        strobeView = strobeView,
+                        onStrobeView = { on -> strobeView = on; prefs.edit().putBoolean("strobe", on).apply() },
+                        sweeten = sweeten,
+                        onSweeten = { cents ->
+                            sweeten = cents
+                            prefs.edit().apply {
+                                if (cents.isEmpty()) remove(sweetKey(tuning)) else putString(sweetKey(tuning), cents.joinToString(","))
+                            }.apply()
+                        },
                     )
                 }
             }

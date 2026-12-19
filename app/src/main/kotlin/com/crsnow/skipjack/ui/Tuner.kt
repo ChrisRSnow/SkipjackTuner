@@ -1,5 +1,8 @@
 package com.crsnow.skipjack.ui
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import com.crsnow.skipjack.BuildConfig
 import com.crsnow.skipjack.R
 import androidx.compose.foundation.Image
@@ -32,9 +35,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,18 +56,23 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.crsnow.skipjack.theory.PitchTracker
+import com.crsnow.skipjack.theory.Strobe
+import com.crsnow.skipjack.theory.StrobeView
 import com.crsnow.skipjack.theory.TunedStrings
 import com.crsnow.skipjack.theory.Tuning
 import com.crsnow.skipjack.theory.openNote
@@ -70,6 +84,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -159,7 +174,15 @@ fun TunerScreen(
     onThresholdDb: ((Int) -> Unit)? = null,
     ignoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
     onIgnoreRoomTones: ((Boolean) -> Unit)? = null,
+    strobeView: Boolean = false,
+    onStrobeView: ((Boolean) -> Unit)? = null,
+    sweeten: List<Double> = emptyList(),
+    onSweeten: ((List<Double>) -> Unit)? = null,
 ) {
+    // [sweeten] is kept from the top string down, so a 7-string guitar shares a 6-string's, a 5-string bass a
+    // 4-string's; here it's lowest first, as the tuning's strings are.
+    val strings = tuning.midi.size
+    val perString = remember(sweeten, strings) { List(strings) { sweeten.getOrElse(strings - 1 - it) { 0.0 } } }
     val input = LocalAudioInput.current
     val saver = LocalFileSaver.current
     val player = LocalNotePlayer.current
@@ -178,6 +201,9 @@ fun TunerScreen(
     val threshold by rememberUpdatedState(thresholdDb)
     val ignore by rememberUpdatedState(ignoreRoomTones)
     val listening = remember { AtomicReference<PitchTracker?>(null) }
+    // The strobe, while it's shown: the note it compares with (0 for none) and what it shows, from the microphone's thread.
+    val aim = remember { StrobeAim() }
+    val strobeShown = remember { AtomicReference<StrobeView?>(null) }
     LaunchedEffect(thresholdDb) { listening.get()?.overFloorDb = thresholdDb.toDouble() }
     LaunchedEffect(ignoreRoomTones) { listening.get()?.ignoreRoomTones = ignoreRoomTones }
     val tuningName = tuning.name
@@ -216,10 +242,20 @@ fun TunerScreen(
         }
         var loudestNow = Double.NaN
         var sinceShown = 0
+        val strobe = Strobe(SAMPLE_RATE).apply { noise = tracker::noiseDb }
+        strobeShown.set(null)
         input?.start(SAMPLE_RATE, { block, count ->
             log?.heard(block, count)
             Tape.recording?.write(block, count)
-            if (tracker.feed(block, count)) {
+            val changed = tracker.feed(block, count)
+            val target = aim.hz
+            strobe.targetHz = target
+            if (target > 0) {
+                strobe.stiffness = tracker.stiffnessAt(target)
+                strobe.feed(block, count)
+            }
+            strobeShown.set(strobe.view)
+            if (changed) {
                 heard.value = tracker.hz
                 settled.value = tracker.sure
             }
@@ -281,7 +317,19 @@ fun TunerScreen(
         }
     }
 
-    val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA.toDouble()) }
+    val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA.toDouble(), perString) }
+    // The strobe compares with the string being tuned, or the note itself when it's near no string, and keeps
+    // the last one while nothing's heard, as the note fades.
+    // A string's target carries its sweetening, in cents (a note near no string is plain equal temperament).
+    val noteNow = reading?.let {
+        if (it.onString) tuning.midi[it.string] + perString[it.string] / 100
+        else (69 + 12 * log2(it.hz / referenceA)).roundToInt().toDouble()
+    }
+    var strobeNote by remember(tuning) { mutableStateOf<Double?>(null) }
+    LaunchedEffect(noteNow) { if (noteNow != null) strobeNote = noteNow }
+    LaunchedEffect(strobeNote, referenceA, strobeView) {
+        aim.hz = strobeNote?.takeIf { strobeView }?.let { referenceA * 2.0.pow((it - 69) / 12.0) } ?: 0.0
+    }
     // An unsettled reading (the last few disagree, or one was just set aside) is shown dimmed,
     // and neither ticks a string nor unticks one.
     val dim = if (sure) 1f else 0.45f
@@ -315,16 +363,29 @@ fun TunerScreen(
                         )
                     }
                 }
-                // An instrument with several tunings (the guitar's drop and open tunings) picks one here.
+                // An instrument with several tunings (the guitar's drop and open tunings) picks one from a menu.
                 if (group != null && group.tunings.size > 1) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (t in group.tunings) {
-                            FilterChip(selected = t == tuning, onClick = { onTuning(t) }, label = { Text(t.name) })
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(onClick = { menu = true }) {
+                            Text("Tuning: " + tuning.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("  ▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            for (t in group.tunings) {
+                                DropdownMenuItem(
+                                    text = { Text(t.name, fontWeight = if (t == tuning) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = { menu = false; onTuning(t) },
+                                )
+                            }
                         }
                     }
                 }
-                Text(
-                    tuningName + if (referenceA != 440) "  ·  A4 = $referenceA Hz" else "",
+                // The tuning's name, unless the menu above shows it, and the concert pitch when it isn't 440.
+                val menuShown = group != null && group.tunings.size > 1
+                val caption = listOfNotNull(tuningName.takeIf { !menuShown }, "A4 = $referenceA Hz".takeIf { referenceA != 440 })
+                if (caption.isNotEmpty()) Text(
+                    caption.joinToString("  ·  "),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 when {
@@ -361,7 +422,17 @@ fun TunerScreen(
                         )
                     }
                 }
-                CentsMeter(reading?.cents, dim)
+                if (onStrobeView != null) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        SegmentedButton(selected = !strobeView, onClick = { onStrobeView(false) }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
+                            Text("Needle")
+                        }
+                        SegmentedButton(selected = strobeView, onClick = { onStrobeView(true) }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
+                            Text("Strobe")
+                        }
+                    }
+                }
+                if (strobeView) StrobeBands({ strobeShown.get() }, dim) else CentsMeter(reading?.cents, dim)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = locked == null, onClick = { locked = null }, label = { Text("Auto") })
                     for (s in tuning.midi.indices) {
@@ -390,6 +461,13 @@ fun TunerScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 onReferenceA?.let { ReferencePitch(referenceA, it) }
+                onSweeten?.let { change ->
+                    Sweetening(tuning, (group?.name ?: tuning.name).lowercase(), perString) { next ->
+                        val top = MutableList(maxOf(sweeten.size, strings)) { sweeten.getOrElse(it) { 0.0 } }
+                        for (i in 0 until strings) top[strings - 1 - i] = next.getOrElse(i) { 0.0 }
+                        change(if (next.isEmpty()) emptyList() else top.dropLastWhile { it == 0.0 })
+                    }
+                }
                 // Recording the microphone is a debug build's tool, for testing the tuner on a room's noise.
                 val canRecord = saver != null && log != null
                 if (input != null && (onThresholdDb != null || onIgnoreRoomTones != null || canRecord)) {
@@ -531,6 +609,130 @@ fun ReferencePitch(hz: Int, onChange: (Int) -> Unit) {
         }
     }
 }
+
+/**
+ * A sweetened tuning: each string's target moved a few cents, as some players tune a guitar's B and top E a
+ * little flat so chords ring truer. [cents] is the lowest string first, in tenths of a cent, kept for the
+ * instrument type ([kind]). Folded away until opened, and marked when any string is moved.
+ */
+@Composable
+private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, onChange: (List<Double>) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val moved = tuning.midi.indices.any { cents.getOrElse(it) { 0.0 } != 0.0 }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Sweetened tuning" + if (moved) " (on)" else "", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(if (open) "▲" else "▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!open) return@Column
+        fun set(s: Int, v: Double) {
+            val next = MutableList(tuning.midi.size) { cents.getOrElse(it) { 0.0 } }
+            next[s] = (Math.round(v.coerceIn(-MAX_SWEETEN_CENTS, MAX_SWEETEN_CENTS) * 10) / 10.0)
+            onChange(next)
+        }
+        for (s in tuning.midi.indices.reversed()) {
+            val c = cents.getOrElse(s) { 0.0 }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(tuning.openNote(s), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                for ((label, step) in listOf("−1" to -1.0, "−.1" to -0.1)) {
+                    OutlinedButton(onClick = { set(s, c + step) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(44.dp, 36.dp)) { Text(label) }
+                }
+                Text("%+.1f ¢".format(c), Modifier.width(64.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
+                for ((label, step) in listOf("+.1" to 0.1, "+1" to 1.0)) {
+                    OutlinedButton(onClick = { set(s, c + step) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(44.dp, 36.dp)) { Text(label) }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Each string's target, in cents, for every $kind tuning. Minus tunes it flatter. The needle and the strobe both use it.",
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { onChange(emptyList()) }, enabled = moved) { Text("Reset") }
+        }
+    }
+}
+
+/** How far a sweetened tuning may move a string, cents. */
+const val MAX_SWEETEN_CENTS = 20.0
+
+/** The note the strobe compares with, Hz (0 for none): set on the main thread, read on the microphone's. */
+private class StrobeAim {
+    @Volatile var hz = 0.0
+}
+
+/**
+ * A strobe ([Strobe]): the note's band, and thinner ones for its 2nd and 4th partials with two and four times
+ * the stripes, as on a strobe's rings. Each stands still when in tune and drifts right when sharp, left when
+ * flat, faster the further off. Every note drifts as fast as an A4 would for the same cents (one stripe a second
+ * for each hertz there), so a cent looks alike on every string. Drawn each frame, moved on from the last of [view]
+ * at its own speed; a band fades and its stripes blur as it's heard less clearly, so a sharp, dark band can be trusted.
+ */
+@Composable
+private fun StrobeBands(view: () -> StrobeView?, dim: Float) {
+    var frame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) { while (true) withFrameNanos { frame = it } }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        for ((label, partial, height) in listOf(Triple("Note", 0, 44.dp), Triple("2nd", 2, 16.dp), Triple("4th", 4, 16.dp))) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.width(38.dp), style = MaterialTheme.typography.labelSmall, color = quiet)
+                StrobeStripes(view, partial, height, dim) { frame }
+            }
+        }
+        Text(
+            "Still when in tune; drifting right when sharp, left when flat. A stiff string's upper partials run " +
+                "sharp, so the 2nd and 4th can drift while the note stands still.",
+            style = MaterialTheme.typography.bodySmall, color = quiet,
+        )
+    }
+}
+
+/** One band: [partial] 0 for the note, else that partial's own band. Reads [frame] so it's drawn every frame. */
+@Composable
+private fun StrobeStripes(view: () -> StrobeView?, partial: Int, height: androidx.compose.ui.unit.Dp, dim: Float, frame: () -> Long) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    Canvas(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(4.dp))) {
+        frame()
+        drawRect(track)
+        val v = view()
+        val band = v?.let { if (partial == 0) it.note else it.bands.firstOrNull { b -> b.partial == partial } }
+        val k = maxOf(partial, 1)
+        val period = STROBE_STRIPE.toPx() / k
+        // Phase in cycles of this band's beat, moved on to now at its own speed (not far: the next block is due).
+        val since = v?.let { ((System.nanoTime() - it.nanos) / 1e9).coerceIn(0.0, 0.1) } ?: 0.0
+        val phase = band?.let { it.phase + it.rate * since } ?: 0.0
+        val scale = v?.let { STROBE_REFERENCE_HZ / it.targetHz } ?: 1.0
+        val shift = (((phase * scale / k) % 1.0 + 1.0) % 1.0).toFloat() * STROBE_STRIPE.toPx()
+        val offset = shift % period
+        val clarity = band?.clarity?.toFloat() ?: 0f
+        val alpha = (0.08f + 0.85f * clarity) * dim.coerceAtLeast(0.6f)
+        // Each stripe's edges soften as the band grows less certain: crisp when clear, a smear when barely heard.
+        val soft = (1f - clarity).coerceIn(0f, 1f) * period / 4
+        val solid = ink.copy(alpha = alpha)
+        // Each edge ramps over 2·soft of the stripe's width plus its two soft margins.
+        val ramp = 2 * soft / (period / 2 + 2 * soft)
+        var x = offset - period
+        while (x < size.width) {
+            if (soft < 0.5f) drawRect(solid, Offset(x, 0f), Size(period / 2, size.height))
+            else drawRect(
+                Brush.horizontalGradient(
+                    0f to Color.Transparent, ramp to solid, 1f - ramp to solid, 1f to Color.Transparent,
+                    startX = x - soft, endX = x + period / 2 + soft,
+                ),
+                Offset(x - soft, 0f), Size(period / 2 + 2 * soft, size.height),
+            )
+            x += period
+        }
+    }
+}
+
+/** The note band's stripe, dark and light: the partials' bands have 2 and 4 in its width. */
+private val STROBE_STRIPE = 36.dp
+
+/** The strobe drifts at the speed an A4 would for the same cents off. */
+private const val STROBE_REFERENCE_HZ = 440.0
 
 /** −50 … +50 cents, with the in-tune band shaded and a needle at [cents] (none when nothing's heard), [alpha] dimmed. */
 @Composable

@@ -30,6 +30,21 @@ the needle.
   a small pitch network ported to plain Kotlin (`theory/SwiftF0.kt`). It's too
   coarse to tune by, but where it's sure of a different note the reading is held
   back, which removes up to a third of the wrong readings.
+- **A true phase strobe** (*Needle* / *Strobe* at the top): the sound's phase against
+  a reference at the target note, as a mechanical strobe's lamp against its disc, so it
+  stands still when in tune and drifts right when sharp, left when flat. Every note
+  drifts as fast as an A4 would for the same cents. The note band follows the first
+  partial when it's heard clearly, and otherwise fits the first eight partials, placed
+  where the string's measured stiffness puts them, so a faint low fundamental still
+  reads true. Thinner bands show the 2nd and 4th partials against exact octaves, as a
+  strobe's rings do: a stiff string's upper partials run sharp, so they drift while
+  the note stands still. A band fades and its stripes blur as it's heard less clearly,
+  so a crisp, dark band can be trusted (`theory/Strobe.kt`).
+- **Sweetened tunings**: each string's target can move by tenths of a cent (±20),
+  kept per instrument type from the top string down, so a 7-string guitar shares a
+  6-string's offsets. They start at zero: Peterson doesn't publish the offsets of its
+  sweetened tunings, and the figures passed around online disagree, so there are no
+  presets. The needle and the strobe both use them.
 - **Concert pitch** from A = 415 to 466 Hz (432, 440, 442 and 443 a tap away),
   and a **sensitivity** slider for how far a sound must stand over the room's
   noise to count as a note (30 dB usually), beside how loud the loudest sound is
@@ -86,6 +101,12 @@ time to settle. Results go in `$CORPUS/results/`. Notes are split 70/30 into
 sensitivity (`.sensitivity=<dB>`), a lead-in of room before each note
 (`.lead=<s>`), ignoring room tones (`.roomtones=ignore`), and the SwiftF0 check
 (`.swiftf0=off`, `.vetoearly=<confidence>`, `.veto=<confidence>`).
+`-Pskipjack.corpus.strobe=<cents>` scores the strobe instead (`CorpusTest.strobe`,
+written to `results/strobe.txt`): each note's target that many cents from its
+measured pitch, and over half-second windows where the note band is drawn clearly,
+how far the pitch its drift says is from the pitch measured there, beside the 1st
+partial's own band and the needle. `.strobetrust=<trust>[:<dB>],…` adds note bands
+with other settings of `Strobe.stiffnessTrust` and `Strobe.firstAloneDb`.
 
 ### Testing on a phone
 
