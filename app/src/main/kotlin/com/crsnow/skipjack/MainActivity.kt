@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -20,7 +21,9 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.crsnow.skipjack.ui.FileOpener
 import com.crsnow.skipjack.ui.FileSaver
+import com.crsnow.skipjack.ui.LocalFileOpener
 import com.crsnow.skipjack.ui.LocalAudioInput
 import com.crsnow.skipjack.ui.LocalFileSaver
 import com.crsnow.skipjack.ui.LocalKeepAwake
@@ -51,6 +54,28 @@ class MainActivity : ComponentActivity() {
         pendingFile?.delete()
         pendingFile = file
         createWav.launch(fileName)
+    }
+
+    // A microphone response file: read as text (at most a megabyte), with the name it's shown under.
+    private var onOpened: ((String, String) -> Unit)? = null
+    private val openText = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val then = onOpened
+        onOpened = null
+        if (uri == null || then == null) return@registerForActivityResult
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+        val text = runCatching {
+            contentResolver.openInputStream(uri)?.use { String(it.readNBytesCompat(MAX_OPEN_BYTES), Charsets.UTF_8) }
+        }.getOrNull()
+        if (text == null) Toast.makeText(this, "Couldn't read that file", Toast.LENGTH_SHORT).show()
+        else then(name, text)
+    }
+    private val opener = FileOpener { onText ->
+        onOpened = onText
+        openText.launch(arrayOf("*/*"))
     }
 
     // The microphone is asked for the first time the tuner listens.
@@ -96,6 +121,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalNotePlayer provides player,
                     LocalFileSaver provides saver,
+                    LocalFileOpener provides opener,
                     LocalAudioInput provides mic,
                     LocalKeepAwake provides ::keepAwake,
                     LocalTunerLog provides tunerLog,
@@ -112,6 +138,20 @@ class MainActivity : ComponentActivity() {
                         onIgnoreRoomTones = vm::setIgnoreRoomTones,
                         sweeten = settings.sweeten,
                         onSweeten = vm::setSweeten,
+                        presets = settings.presets,
+                        onSavePreset = vm::savePreset,
+                        onApplyPreset = vm::applyPreset,
+                        onDeletePreset = vm::deletePreset,
+                        micResponse = settings.micResponse,
+                        onLoadMicResponse = { name, text ->
+                            val points = vm.loadMicResponse(name, text)
+                            Toast.makeText(
+                                this,
+                                if (points == null) "No frequency and dB pairs found in $name" else "Using $name ($points points)",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        },
+                        onRemoveMicResponse = vm::removeMicResponse,
                     )
                 }
             }
@@ -125,6 +165,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        /** The most of a picked file read: a calibration file is a few tens of kilobytes. */
+        const val MAX_OPEN_BYTES = 1 shl 20
+
         /** A recording waiting for the document picker: here, so it outlives the activity if the screen turns meanwhile. */
         var pendingFile: java.io.File? = null
     }
@@ -136,4 +179,16 @@ private class PrefsStore(private val prefs: SharedPreferences) : SettingsStore {
     override fun put(key: String, value: String) {
         prefs.edit().putString(key, value).apply()
     }
+}
+
+/** Up to [limit] bytes of the stream (InputStream.readNBytes needs Android 13). */
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (out.size() < limit) {
+        val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
 }

@@ -129,4 +129,60 @@ class TunerEngineTest {
         assertEquals(442, again.referenceA)
         assertEquals(listOf(-1.0), again.sweeten)
     }
+
+    @Test fun `sweetened presets are saved, put in use and deleted per instrument type`() {
+        val store = MapStore()
+        val vm = TunerViewModel(TunerSettingsRepository(store))
+        val guitar = com.crsnow.skipjack.theory.Instruments.groups.first { it.name == "Guitar" }.tunings.first()
+        val bass = com.crsnow.skipjack.theory.Instruments.groups.first { it.name == "Bass" }.tunings.first()
+        vm.setTuning(guitar)
+        vm.setSweeten(listOf(-2.0, -1.5, 0.0))
+        vm.savePreset("  Open\tchords\n ")
+        vm.setSweeten(listOf(1.0))
+        vm.savePreset("Bright, high")
+        vm.savePreset("   ")
+        assertEquals(listOf("Open chords", "Bright, high"), vm.settings.value.presets.map { it.name })
+        assertEquals(listOf(-2.0, -1.5), vm.settings.value.presets[0].cents)
+        vm.applyPreset(vm.settings.value.presets[0])
+        assertEquals(listOf(-2.0, -1.5), vm.settings.value.sweeten)
+        assertTrue(vm.settings.value.presets[0].matches(listOf(-2.0, -1.5, 0.0)))
+        // The same name replaces, in its place at the end.
+        vm.savePreset("Open chords")
+        assertEquals(listOf("Bright, high", "Open chords"), vm.settings.value.presets.map { it.name })
+        // Another instrument type has its own.
+        vm.setTuning(bass)
+        assertEquals(emptyList<SweetenPreset>(), vm.settings.value.presets)
+        vm.setTuning(guitar)
+        vm.deletePreset("Bright, high")
+        val again = TunerViewModel(TunerSettingsRepository(store)).settings.value
+        assertEquals(listOf(SweetenPreset("Open chords", listOf(-2.0, -1.5))), again.presets)
+        // A damaged line is skipped, the rest kept.
+        store.map["sweetenPresets.Guitar"] = "Good\t-1.0,2.0\nno tab here\nBad\t1.0,x\nEmpty\t"
+        assertEquals(
+            listOf(SweetenPreset("Good", listOf(-1.0, 2.0)), SweetenPreset("Empty", emptyList())),
+            TunerSettingsRepository(store).sweetenPresets("Guitar"),
+        )
+    }
+
+    @Test fun `a microphone response file is loaded, kept and removed`() {
+        val store = MapStore()
+        val vm = TunerViewModel(TunerSettingsRepository(store))
+        assertNull(vm.loadMicResponse("notes.txt", "nothing to read here"))
+        assertNull(vm.settings.value.micResponse)
+        assertEquals(3, vm.loadMicResponse("umik.txt", "\"Sens Factor =-1.2dB\"\n20 -6\n1000 0\n10000 2.5\n"))
+        val again = TunerViewModel(TunerSettingsRepository(store)).settings.value.micResponse
+        assertEquals("umik.txt", again?.first)
+        assertEquals(6.0, again!!.second.correctionDb(20.0), 1e-9)
+        vm.removeMicResponse()
+        assertNull(TunerViewModel(TunerSettingsRepository(store)).settings.value.micResponse)
+    }
+
+    @Test fun `the engine passes the microphone response to a running tracker`() {
+        val engine = TunerEngine(FakeInput(110.0))
+        val response = com.crsnow.skipjack.theory.MicResponse.parse("50 -10\n1000 0")
+        engine.start(82.0, "Guitar")
+        engine.micResponse = response
+        assertEquals(response, engine.micResponse)
+        engine.stop()
+    }
 }

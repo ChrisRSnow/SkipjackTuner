@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.painterResource
 import com.crsnow.skipjack.theory.Instruments
+import com.crsnow.skipjack.theory.MicResponse
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -34,7 +35,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TopAppBar
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
@@ -124,6 +127,13 @@ fun TunerScreen(
     onIgnoreRoomTones: ((Boolean) -> Unit)? = null,
     sweeten: List<Double> = emptyList(),
     onSweeten: ((List<Double>) -> Unit)? = null,
+    presets: List<SweetenPreset> = emptyList(),
+    onSavePreset: ((String) -> Unit)? = null,
+    onApplyPreset: ((SweetenPreset) -> Unit)? = null,
+    onDeletePreset: ((String) -> Unit)? = null,
+    micResponse: Pair<String, MicResponse>? = null,
+    onLoadMicResponse: ((name: String, text: String) -> Unit)? = null,
+    onRemoveMicResponse: (() -> Unit)? = null,
 ) {
     // [sweeten] is kept from the top string down, so a 7-string guitar shares a 6-string's, a 5-string bass a
     // 4-string's; here it's lowest first, as the tuning's strings are.
@@ -142,6 +152,8 @@ fun TunerScreen(
     val tones by engine.roomTones.collectAsState()
     LaunchedEffect(engine, thresholdDb) { engine.thresholdDb = thresholdDb }
     LaunchedEffect(engine, ignoreRoomTones) { engine.ignoreRoomTones = ignoreRoomTones }
+    LaunchedEffect(engine, micResponse) { engine.micResponse = micResponse?.second }
+    val opener = LocalFileOpener.current
     val tuningName = tuning.name
     LaunchedEffect(player, referenceA) { player?.referenceA = referenceA.toDouble() }
     var locked by remember(tuning) { mutableStateOf<Int?>(null) }
@@ -243,35 +255,16 @@ fun TunerScreen(
                 Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (g in Instruments.groups) {
-                        FilterChip(
-                            selected = g == group,
-                            onClick = { if (g != group) onTuning(g.tunings.first()) },
-                            label = { Text(g.name) },
-                        )
+                // The instrument from a menu, and beside it, for one with several tunings (the guitar's drop and open
+                // tunings), the tuning from another.
+                val menuShown = group != null && group.tunings.size > 1
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Picker("Instrument", group?.name ?: tuning.name, Instruments.groups, { it.name }, { it == group }, Modifier.weight(1f)) {
+                        if (it != group) onTuning(it.tunings.first())
                     }
-                }
-                // An instrument with several tunings (the guitar's drop and open tunings) picks one from a menu.
-                if (group != null && group.tunings.size > 1) {
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        OutlinedButton(onClick = { menu = true }) {
-                            Text("Tuning: " + tuning.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("  ▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            for (t in group.tunings) {
-                                DropdownMenuItem(
-                                    text = { Text(t.name, fontWeight = if (t == tuning) FontWeight.Bold else FontWeight.Normal) },
-                                    onClick = { menu = false; onTuning(t) },
-                                )
-                            }
-                        }
-                    }
+                    if (menuShown) Picker("Tuning", tuning.name, group!!.tunings, { it.name }, { it == tuning }, Modifier.weight(1.4f), onTuning)
                 }
                 // The tuning's name, unless the menu above shows it, and the concert pitch when it isn't 440.
-                val menuShown = group != null && group.tunings.size > 1
                 val caption = listOfNotNull(tuningName.takeIf { !menuShown }, "A4 = $referenceA Hz".takeIf { referenceA != 440 })
                 if (caption.isNotEmpty()) Text(
                     caption.joinToString("  ·  "),
@@ -331,7 +324,8 @@ fun TunerScreen(
                 }
                 onReferenceA?.let { ReferencePitch(referenceA, it) }
                 onSweeten?.let { change ->
-                    Sweetening(tuning, (group?.name ?: tuning.name).lowercase(), perString) { next ->
+                    val presetActions = PresetActions(presets, sweeten, onSavePreset, onApplyPreset, onDeletePreset)
+                    Sweetening(tuning, (group?.name ?: tuning.name).lowercase(), perString, presetActions) { next ->
                         val top = MutableList(maxOf(sweeten.size, strings)) { sweeten.getOrElse(it) { 0.0 } }
                         for (i in 0 until strings) top[strings - 1 - i] = next.getOrElse(i) { 0.0 }
                         change(if (next.isEmpty()) emptyList() else top.dropLastWhile { it == 0.0 })
@@ -339,7 +333,8 @@ fun TunerScreen(
                 }
                 // Recording the microphone is a debug build's tool, for testing the tuner on a room's noise.
                 val canRecord = saver != null && log != null
-                if (input != null && (onThresholdDb != null || onIgnoreRoomTones != null || canRecord)) {
+                val canCorrect = opener != null && onLoadMicResponse != null
+                if (input != null && (onThresholdDb != null || onIgnoreRoomTones != null || canRecord || canCorrect)) {
                     var open by rememberSaveable { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Microphone", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -348,6 +343,7 @@ fun TunerScreen(
                                 (if (ignoreRoomTones && onIgnoreRoomTones != null) "$thresholdDb dB" else "sensitivity $thresholdDb dB")
                                     .takeIf { onThresholdDb != null },
                                 "ignoring room tones".takeIf { ignoreRoomTones && onIgnoreRoomTones != null },
+                                "response corrected".takeIf { micResponse != null },
                                 recording?.let { "● recording ${clock(recorded)}" },
                             ).joinToString("  ·  "),
                             style = MaterialTheme.typography.bodySmall,
@@ -358,6 +354,11 @@ fun TunerScreen(
                     if (open) {
                         onThresholdDb?.let { Sensitivity(thresholdDb, loudest, it) }
                         onIgnoreRoomTones?.let { RoomTonesSwitch(ignoreRoomTones, tones, it) }
+                        if (canCorrect) MicResponseRow(
+                            micResponse,
+                            onLoad = { opener!!.openText { name, text -> onLoadMicResponse!!(name, text) } },
+                            onRemove = onRemoveMicResponse,
+                        )
                         if (canRecord) RecordSwitch(recording != null, recorded) { on -> if (on) startRecording() else stopRecording() }
                     }
                 }
@@ -371,6 +372,62 @@ private fun Logo() {
     Box(Modifier.size(34.dp).clip(CircleShape)) {
         for (layer in listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground)) {
             Image(painterResource(layer), contentDescription = null, modifier = Modifier.fillMaxSize().scale(1.5f))
+        }
+    }
+}
+
+/**
+ * A button showing what's picked under its [label], opening a menu of the [choices]: [named] gives each its
+ * text, [picked] marks the one in use (in bold).
+ */
+@Composable
+private fun <T> Picker(
+    label: String, value: String, choices: List<T>, named: (T) -> String, picked: (T) -> Boolean,
+    modifier: Modifier = Modifier, onPick: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton(onClick = { open = true }, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(" ▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (c in choices) {
+                DropdownMenuItem(
+                    text = { Text(named(c), fontWeight = if (picked(c)) FontWeight.Bold else FontWeight.Normal) },
+                    onClick = { open = false; onPick(c) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The microphone's response file: which is in use, with buttons to load one (a calibration file, as REW or a
+ * measurement microphone's maker gives it) or stop using it.
+ */
+@Composable
+private fun MicResponseRow(response: Pair<String, MicResponse>?, onLoad: () -> Unit, onRemove: (() -> Unit)?) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Microphone response", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                response?.let { (name, r) -> "Correcting for $name (${r.points} points)" } ?: "None: levels as the microphone gives them",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (response != null) InTune else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "A calibration file of frequency and dB pairs. The tuner lifts what the microphone hears weakly, " +
+                    "such as a phone's low end, so partials compare as they sound.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            TextButton(onClick = onLoad) { Text(if (response == null) "Load…" else "Replace…") }
+            if (response != null && onRemove != null) TextButton(onClick = onRemove) { Text("Remove") }
         }
     }
 }
@@ -485,7 +542,7 @@ fun ReferencePitch(hz: Int, onChange: (Int) -> Unit) {
  * instrument type ([kind]). Folded away until opened, and marked when any string is moved.
  */
 @Composable
-private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, onChange: (List<Double>) -> Unit) {
+private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, presets: PresetActions, onChange: (List<Double>) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val moved = tuning.midi.indices.any { cents.getOrElse(it) { 0.0 } != 0.0 }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -519,6 +576,93 @@ private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, onChan
             )
             TextButton(onClick = { onChange(emptyList()) }, enabled = moved) { Text("Reset") }
         }
+        SweetenPresets(kind, moved, presets)
+    }
+}
+
+/** The saved sweetened tunings for the instrument type: what's saved, the one in use (top string first) and what to do with them. */
+private class PresetActions(
+    val saved: List<SweetenPreset>,
+    val inUse: List<Double>,
+    val onSave: ((String) -> Unit)?,
+    val onApply: ((SweetenPreset) -> Unit)?,
+    val onDelete: ((String) -> Unit)?,
+)
+
+/**
+ * The user's own sweetened tunings for the instrument type ([kind]): a menu to put one in use or delete it,
+ * and a button to save the one in use under a name.
+ */
+@Composable
+private fun SweetenPresets(kind: String, moved: Boolean, presets: PresetActions) {
+    val save = presets.onSave ?: return
+    var naming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<SweetenPreset?>(null) }
+    val current = presets.saved.firstOrNull { it.matches(presets.inUse) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (presets.saved.isEmpty()) {
+            Text(
+                "Save a sweetening to switch back to it later.",
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            var open by remember { mutableStateOf(false) }
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(onClick = { open = true }, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("My $kind presets", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(current?.name ?: if (moved) "Unsaved" else "None in use", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(" ▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    for (p in presets.saved) {
+                        DropdownMenuItem(
+                            text = { Text(p.name, fontWeight = if (p == current) FontWeight.Bold else FontWeight.Normal) },
+                            onClick = { open = false; presets.onApply?.invoke(p) },
+                            trailingIcon = presets.onDelete?.let {
+                                { TextButton(onClick = { open = false; deleting = p }) { Text("Delete") } }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        TextButton(onClick = { naming = true }, enabled = moved) { Text("Save as…") }
+    }
+    if (naming) {
+        var name by remember { mutableStateOf(current?.name.orEmpty()) }
+        val clean = SweetenPreset.clean(name)
+        val replaces = presets.saved.any { it.name == clean }
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("Save this sweetening") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it.take(SweetenPreset.MAX_NAME) },
+                        label = { Text("Name") }, singleLine = true,
+                    )
+                    Text(
+                        if (replaces) "Replaces the saved \"$clean\"." else "Kept for every $kind tuning.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { save(clean); naming = false }, enabled = clean.isNotEmpty()) { Text(if (replaces) "Replace" else "Save") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
+        )
+    }
+    deleting?.let { p ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete \"${p.name}\"?") },
+            text = { Text("The sweetening in use stays as it is.") },
+            confirmButton = { TextButton(onClick = { presets.onDelete?.invoke(p.name); deleting = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
     }
 }
 

@@ -20,3 +20,11 @@ fun interface FileSaver {
 }
 
 val LocalFileSaver = staticCompositionLocalOf<FileSaver?> { null }
+
+/** Opens a file the user picks, through the document picker: here a microphone response file. */
+fun interface FileOpener {
+    /** Lets the user pick a file; [onText] gets its name and text, once read. */
+    fun openText(onText: (name: String, text: String) -> Unit)
+}
+
+val LocalFileOpener = staticCompositionLocalOf<FileOpener?> { null }

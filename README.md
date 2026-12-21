@@ -44,11 +44,19 @@ the needle.
   kept per instrument type from the top string down, so a 7-string guitar shares a
   6-string's offsets. They start at zero: Peterson doesn't publish the offsets of its
   sweetened tunings, and the figures passed around online disagree, so there are no
-  presets. The needle and the strobe both use them.
+  built-in presets. You can save your own under a name, for each instrument type, and
+  switch between them. The needle and the strobe both use them.
+- **Microphone response correction**: load a calibration file (frequency and dB
+  pairs, as REW, miniDSP's UMIK, Dayton's iMM-6 and most measurement software write
+  them) under *Microphone*, and the tuner lifts what the microphone hears weakly,
+  such as a phone's low end, by up to 20 dB. It changes how partials at different
+  pitches compare, not where they are, so the pitch read stays the same
+  (`theory/MicResponse.kt`).
 - **Concert pitch** from A = 415 to 466 Hz (432, 440, 442 and 443 a tap away),
   and a **sensitivity** slider for how far a sound must stand over the room's
   noise to count as a note (30 dB usually), beside how loud the loudest sound is
   right now.
+- The instrument and its tuning are picked from two menus at the top.
 - The screen stays on while the tuner is open, and it shows over the lock
   screen. The instrument and settings are kept between launches.
 
@@ -130,7 +138,8 @@ which saves a WAV of a room's noise for the corpus's phone conditions.
 
 - `theory/` — plain Kotlin, unit-tested on the JVM: `Pitch.kt` (the detector,
   tracker and readings), `SwiftF0.kt` (the second opinion), `Instruments.kt`
-  (what it tunes), `Tuning.kt`, `Note.kt`, `PluckSynth.kt` (the reference tones).
+  (what it tunes), `MicResponse.kt` (a microphone calibration file), `Tuning.kt`,
+  `Note.kt`, `PluckSynth.kt` (the reference tones).
 - `ui/` — three layers kept apart:
   - `TunerEngine.kt` orchestrates: the microphone feeding the tracker and the
     strobe on its own thread, publishing what they read as state.
