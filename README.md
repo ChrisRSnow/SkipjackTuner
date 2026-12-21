@@ -40,11 +40,10 @@ the needle.
   strobe's rings do: a stiff string's upper partials run sharp, so they drift while
   the note stands still. A band fades and its stripes blur as it's heard less clearly,
   so a crisp, dark band can be trusted (`theory/Strobe.kt`).
-- **Sweetened tunings**: each string's target can move by tenths of a cent (±20),
+- **Sweeter tuning offsets**: each string's target can move by tenths of a cent (±20),
   kept per instrument type from the top string down, so a 7-string guitar shares a
-  6-string's offsets. They start at zero: Peterson doesn't publish the offsets of its
-  sweetened tunings, and the figures passed around online disagree, so there are no
-  built-in presets. You can save your own under a name, for each instrument type, and
+  6-string's offsets. They start at zero, with no built-in presets, as the published
+  figures disagree. You can save your own under a name, for each instrument type, and
   switch between them. The needle and the strobe both use them.
 - **Microphone response correction**: load a calibration file (frequency and dB
   pairs, as REW, miniDSP's UMIK, Dayton's iMM-6 and most measurement software write

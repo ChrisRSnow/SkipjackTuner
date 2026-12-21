@@ -106,7 +106,7 @@ class TunerEngineTest {
         assertEquals(440, repo.referenceA)
     }
 
-    @Test fun `sweetening is kept per instrument type`() {
+    @Test fun `tuning offsets are kept per instrument type`() {
         val repo = TunerSettingsRepository(MapStore())
         repo.setSweetening("Guitar", listOf(-2.3, -2.1, 0.0, -0.4))
         assertEquals(listOf(-2.3, -2.1, 0.0, -0.4), repo.sweetening("Guitar"))
@@ -130,7 +130,7 @@ class TunerEngineTest {
         assertEquals(listOf(-1.0), again.sweeten)
     }
 
-    @Test fun `sweetened presets are saved, put in use and deleted per instrument type`() {
+    @Test fun `offset presets are saved, put in use and deleted per instrument type`() {
         val store = MapStore()
         val vm = TunerViewModel(TunerSettingsRepository(store))
         val guitar = com.crsnow.skipjack.theory.Instruments.groups.first { it.name == "Guitar" }.tunings.first()

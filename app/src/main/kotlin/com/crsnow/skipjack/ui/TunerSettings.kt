@@ -48,7 +48,7 @@ class TunerSettingsRepository(private val store: SettingsStore) {
             store.put(KEY_MIC_NAME, value?.first.orEmpty())
         }
 
-    /** A sweetened tuning for an instrument type ([kind]): each string's offset in cents, the top string first. */
+    /** Sweeter tuning offsets for an instrument type ([kind]): each string's offset in cents, the top string first. */
     fun sweetening(kind: String): List<Double> =
         store.get(KEY_SWEETEN + kind)?.split(",")?.mapNotNull { it.trim().toDoubleOrNull() }
             ?.map { it.coerceIn(-MAX_SWEETEN_CENTS, MAX_SWEETEN_CENTS) } ?: emptyList()
@@ -57,7 +57,7 @@ class TunerSettingsRepository(private val store: SettingsStore) {
         store.put(KEY_SWEETEN + kind, cents.joinToString(",") { it.coerceIn(-MAX_SWEETEN_CENTS, MAX_SWEETEN_CENTS).toString() })
 
     /**
-     * The user's saved sweetened tunings for an instrument type ([kind]), in the order saved. Kept one to a
+     * The user's saved sweeter tuning offsets for an instrument type ([kind]), in the order saved. Kept one to a
      * line, the name then a tab then the offsets; a line that doesn't read back is skipped.
      */
     fun sweetenPresets(kind: String): List<SweetenPreset> =
@@ -86,9 +86,9 @@ class TunerSettingsRepository(private val store: SettingsStore) {
     }
 }
 
-/** A sweetened tuning the user saved under a [name]: each string's offset in cents, the top string first. */
+/** Sweeter tuning offsets the user saved under a [name]: each string's offset in cents, the top string first. */
 data class SweetenPreset(val name: String, val cents: List<Double>) {
-    /** Whether it's the same as a sweetening in use: trailing zeros (strings left alone) don't count. */
+    /** Whether it's the same as the offsets in use: trailing zeros (strings left alone) don't count. */
     fun matches(sweeten: List<Double>) = cents.dropLastWhile { it == 0.0 } == sweeten.dropLastWhile { it == 0.0 }
 
     companion object {
@@ -100,7 +100,7 @@ data class SweetenPreset(val name: String, val cents: List<Double>) {
     }
 }
 
-/** What the tuner screen is set to: the tuning, concert pitch, microphone settings and the tuning's sweetening. */
+/** What the tuner screen is set to: the tuning, concert pitch, microphone settings and the tuning's offsets. */
 data class TunerSettings(
     val tuning: Tuning,
     val referenceA: Int,
@@ -108,7 +108,7 @@ data class TunerSettings(
     val ignoreRoomTones: Boolean,
     /** For [tuning]'s instrument type, the top string first. */
     val sweeten: List<Double>,
-    /** The saved sweetened tunings for [tuning]'s instrument type. */
+    /** The saved sweeter tuning offsets for [tuning]'s instrument type. */
     val presets: List<SweetenPreset> = emptyList(),
     /** The microphone's response file's name, and its points; null for none. */
     val micResponse: Pair<String, MicResponse>? = null,
@@ -150,7 +150,7 @@ class TunerViewModel(private val repository: TunerSettingsRepository) : ViewMode
         _settings.update { it.copy(ignoreRoomTones = on) }
     }
 
-    /** The current tuning's instrument type's sweetening, the top string first (empty for none). */
+    /** The current tuning's instrument type's offsets, the top string first (empty for none). */
     fun setSweeten(cents: List<Double>) {
         repository.setSweetening(kindOf(_settings.value.tuning), cents)
         _settings.update { it.copy(sweeten = cents) }
@@ -174,7 +174,7 @@ class TunerViewModel(private val repository: TunerSettingsRepository) : ViewMode
     }
 
     /**
-     * Saves the sweetening in use as a preset for the instrument type, under [name]; one of the same name
+     * Saves the offsets in use as a preset for the instrument type, under [name]; one of the same name
      * is replaced. A blank name saves nothing.
      */
     fun savePreset(name: String) {
@@ -195,6 +195,6 @@ class TunerViewModel(private val repository: TunerSettingsRepository) : ViewMode
         _settings.update { it.copy(presets = repository.sweetenPresets(kind)) }
     }
 
-    /** Sweetening is kept per instrument type (Guitar, Bass …), or per tuning outside every group. */
+    /** Offsets are kept per instrument type (Guitar, Bass …), or per tuning outside every group. */
     private fun kindOf(tuning: Tuning) = Instruments.groupOf(tuning)?.name ?: tuning.name
 }
