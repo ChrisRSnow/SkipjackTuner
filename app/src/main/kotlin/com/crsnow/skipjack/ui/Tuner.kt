@@ -3,6 +3,8 @@ package com.crsnow.skipjack.ui
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import com.crsnow.skipjack.BuildConfig
@@ -290,7 +292,7 @@ fun TunerScreen(
                                     c < 0 -> "−${-c} ¢ · tune up"
                                     else -> "+$c ¢ · tune down"
                                 }
-                            } ?: "Play one string",
+                            } ?: " ",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
@@ -701,8 +703,13 @@ private fun StrobeBands(view: () -> StrobeView?, dim: Float) {
     var frame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) { while (true) withFrameNanos { frame = it } }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    // Deeper on a phone held upright, where there's height to spare and the bands are narrow.
+    val window = LocalWindowInfo.current.containerSize
+    val deep = window.height > window.width && with(LocalDensity.current) { window.width.toDp() } < PHONE_WIDTH
+    val noteHeight = if (deep) 96.dp else 44.dp
+    val partialHeight = if (deep) 30.dp else 16.dp
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        for ((label, partial, height) in listOf(Triple("Note", 0, 44.dp), Triple("2nd", 2, 16.dp), Triple("4th", 4, 16.dp))) {
+        for ((label, partial, height) in listOf(Triple("Note", 0, noteHeight), Triple("2nd", 2, partialHeight), Triple("4th", 4, partialHeight))) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.width(38.dp), style = MaterialTheme.typography.labelSmall, color = quiet)
                 StrobeStripes(view, partial, height, dim) { frame }
@@ -714,6 +721,9 @@ private fun StrobeBands(view: () -> StrobeView?, dim: Float) {
         )
     }
 }
+
+/** Narrower than this, upright, is a phone's screen. */
+private val PHONE_WIDTH = 600.dp
 
 /** One band: [partial] 0 for the note, else that partial's own band. Reads [frame] so it's drawn every frame. */
 @Composable
