@@ -3,6 +3,8 @@
 
     <!-- The tuner listens to the microphone: asked for the first time it does. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- The motion sensor test reads the accelerometer 400 times a second; without this it's held to 200. -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
     <application
         android:allowBackup="true"

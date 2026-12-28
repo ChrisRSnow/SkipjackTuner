@@ -27,6 +27,7 @@ import com.crsnow.skipjack.ui.LocalFileOpener
 import com.crsnow.skipjack.ui.LocalAudioInput
 import com.crsnow.skipjack.ui.LocalFileSaver
 import com.crsnow.skipjack.ui.LocalKeepAwake
+import com.crsnow.skipjack.ui.LocalMotionInput
 import com.crsnow.skipjack.ui.LocalNotePlayer
 import com.crsnow.skipjack.ui.LocalTunerLog
 import com.crsnow.skipjack.ui.NotePlayer
@@ -39,7 +40,7 @@ import com.crsnow.skipjack.ui.TunerViewModel
 class MainActivity : ComponentActivity() {
     private val player = NotePlayer(AndroidAudioOutput())
 
-    // A debug build's recording is copied across from its temporary file; not saved, it's deleted.
+    // What's saved is copied across from its temporary file; not saved, it's deleted.
     private fun saveFileTo(uri: Uri?) {
         val file = pendingFile ?: return
         pendingFile = null
@@ -47,13 +48,14 @@ class MainActivity : ComponentActivity() {
             contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
         }.getOrDefault(false)
         file.delete()
-        Toast.makeText(this, if (uri == null) "Recording not saved" else if (ok) "Saved" else "Couldn't save the file", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (uri == null) "Not saved" else if (ok) "Saved" else "Couldn't save the file", Toast.LENGTH_SHORT).show()
     }
     private val createWav = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav"), ::saveFileTo)
-    private val saver = FileSaver { fileName, _, file ->
+    private val createText = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain"), ::saveFileTo)
+    private val saver = FileSaver { fileName, mimeType, file ->
         pendingFile?.delete()
         pendingFile = file
-        createWav.launch(fileName)
+        (if (mimeType == "text/plain") createText else createWav).launch(fileName)
     }
 
     // A microphone response file: read as text (at most a megabyte), with the name it's shown under.
@@ -92,6 +94,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val motion by lazy { AndroidMotionInput.of(this) }
+
     /** Debug builds only: what the tuner hears and reads, for testing it (tools/phone_run.py). */
     private val tunerLog by lazy { if (isDebuggable()) AndroidTunerLog(this) else null }
 
@@ -125,6 +129,7 @@ class MainActivity : ComponentActivity() {
                     LocalAudioInput provides mic,
                     LocalKeepAwake provides ::keepAwake,
                     LocalTunerLog provides tunerLog,
+                    LocalMotionInput provides motion,
                 ) {
                     val settings by vm.settings.collectAsState()
                     TunerScreen(
@@ -168,7 +173,7 @@ class MainActivity : ComponentActivity() {
         /** The most of a picked file read: a calibration file is a few tens of kilobytes. */
         const val MAX_OPEN_BYTES = 1 shl 20
 
-        /** A recording waiting for the document picker: here, so it outlives the activity if the screen turns meanwhile. */
+        /** A file waiting for the document picker: here, so it outlives the activity if the screen turns meanwhile. */
         var pendingFile: java.io.File? = null
     }
 }

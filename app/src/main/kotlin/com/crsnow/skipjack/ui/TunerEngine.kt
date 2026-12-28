@@ -129,7 +129,7 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
         tracker.onFrame = { frame ->
             log?.frame(frame)
             matching.get()?.let { m ->
-                val match = m.add(frame.hz, frame.sure)
+                val match = m.add(frame.hz, frame.sure && tracker.speed == 0.0)
                 if (match != null && matching.compareAndSet(m, null)) _matched.value = match
             }
         }
@@ -200,12 +200,12 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
 internal object Tape {
     @Volatile var recording: MicRecording? = null
 
-    /** A new temporary file for a recording; any left over from a day ago (the app closed mid-way) go. */
-    fun newFile(): File {
+    /** A new temporary file for a recording, its name ending in [suffix]; any left over from a day ago (the app closed mid-way) go. */
+    fun newFile(suffix: String = ".wav"): File {
         val dayAgo = System.currentTimeMillis() - 86_400_000
         File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith(PREFIX) && f.lastModified() < dayAgo }
             ?.forEach { it.delete() }
-        return File.createTempFile(PREFIX, ".wav")
+        return File.createTempFile(PREFIX, suffix)
     }
 
     private const val PREFIX = "skipjack-mic-"

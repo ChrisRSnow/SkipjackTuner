@@ -13,7 +13,7 @@ const val MAX_TUNER_THRESHOLD_DB = 45
 /** Whether the tuner leaves out the room's steady tones (hum, a fan, a light's buzz) unless a string is much louder there. */
 const val TUNER_IGNORE_ROOM_TONES = true
 
-/** Saves a file the user asked for, through the document picker; here only a debug build's recordings. */
+/** Saves a file the user asked for, through the document picker: the motion sensor test's readings, or a debug build's recording. */
 fun interface FileSaver {
     /** Saves [file] as [fileName], then deletes it, saved or not. */
     fun saveFile(fileName: String, mimeType: String, file: java.io.File)

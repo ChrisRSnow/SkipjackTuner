@@ -13,6 +13,13 @@ the needle.
 - **Finds the string by itself**, or tap a string to tune just that one and hear
   its note. A needle shows the cents, and each string is ticked once it holds in
   tune. A note far from every string (a fretted one) is named as itself.
+- **Keeps up with the peg.** The tuner measures how fast the pitch is moving as well as
+  where it is, from how each partial's phase bends within a frame, so while a string is
+  turned the needle shows where it is now, not where it was a tenth of a second ago. With
+  a peg turned 40 cents in half a second, the needle is typically 8 cents behind instead
+  of 20, and there almost as soon as the turning stops instead of a quarter of a second
+  later. A string at rest reads as steadily as before (`theory/PitchSpeed.kt`,
+  `theory/TurningString.kt`).
 - **Reads low and stiff strings true.** Pitch detection matches the harmonic
   series in a Hann-windowed FFT (a longer frame for the low instruments), places
   each partial by its phase change between two frames, and fits a stiff string's
@@ -67,6 +74,15 @@ the needle.
   the tuner works out its A (`theory/PitchMatch.kt`).
 - A **sensitivity** slider for how far a sound must stand over the room's noise to
   count as a note (30 dB usually), beside how loud the loudest sound is right now.
+- **Motion sensor test**, at the foot of the screen: the string felt instead of heard, by
+  the phone's accelerometer with the phone pressed against the instrument, beside what the
+  microphone hears. It's an experiment. The sensor gives some 400 readings a second, so it
+  can tell only strings under about 190 Hz: a bass, a double bass, most of a cello, a
+  guitar's lowest three. Partials over that show folded down, and are used where they
+  land. On recorded notes put through a model of the sensor it reads a bass guitar's
+  strings within 5 cents 19 times in 20, and a double bass's two times in three; how well
+  a phone feels a real one is what the test is for. The readings can be saved as a text
+  file, with no sound in it (`theory/MotionPitch.kt`).
 - The instrument and its tuning are picked from two menus at the top.
 - The screen stays on while the tuner is open, and it shows over the lock
   screen. The instrument and settings are kept between launches.
@@ -156,10 +172,12 @@ which saves a WAV of a room's noise for the corpus's phone conditions.
 
 - `theory/` — plain Kotlin, unit-tested on the JVM: `Pitch.kt` (the detector,
   tracker and readings), `RingingStrings.kt` (which note to read when two strings
-  sound), `HeldNote.kt` (keeping a fading note's octave), `SwiftF0.kt` (the second
-  opinion), `PitchMatch.kt` (another instrument's concert pitch), `Instruments.kt`
-  (what it tunes), `MicResponse.kt` (a microphone calibration file), `Tuning.kt`,
-  `Note.kt`, `PluckSynth.kt` (the reference tones).
+  sound), `HeldNote.kt` (keeping a fading note's octave), `PitchSpeed.kt` and
+  `TurningString.kt` (how fast a pitch is moving, and where that puts it now),
+  `SwiftF0.kt` (the second opinion), `PitchMatch.kt` (another instrument's concert
+  pitch), `Instruments.kt` (what it tunes), `MicResponse.kt` (a microphone calibration
+  file), `MotionPitch.kt` (a pitch from the motion sensor), `Tuning.kt`, `Note.kt`,
+  `PluckSynth.kt` (the reference tones).
 - `ui/` — three layers kept apart:
   - `TunerEngine.kt` orchestrates: the microphone feeding the tracker and the
     strobe on its own thread, publishing what they read as state.
@@ -167,10 +185,12 @@ which saves a WAV of a room's noise for the corpus's phone conditions.
     place that knows how they're stored) and `TunerViewModel` (what the screen
     is set to, saved as it changes).
   - `Tuner.kt` draws the screen from those two and nothing else.
+  - The motion sensor test is kept apart the same way: `MotionEngine.kt` sets the sensor's
+    pitches beside the microphone's, and `MotionTest.kt` draws them.
 - `MainActivity.kt` wires the platform in: `AndroidAudioInput.kt` (the
   unprocessed bottom microphone where a phone has one), `AndroidAudioOutput.kt`,
-  `AndroidTunerLog.kt` (debug builds only), and the preferences behind the
-  repository.
+  `AndroidMotionInput.kt` (the accelerometer), `AndroidTunerLog.kt` (debug builds
+  only), and the preferences behind the repository.
 - `tools/` — `tuner_corpus.py`, `phone_run.py`, `swiftf0_export.py` (writes the
   SwiftF0 weights and a test fixture from the published model), `icon.py`.
 
@@ -189,9 +209,10 @@ python3 tools/icon.py /tmp/skipjack-icon app/src/main/res
 
 Skipjack started from NeckScape-Navigator 1.11.0 (commit 09788af), whose history
 holds how the tuner got here. NeckScape keeps its own tuner, so the two copies of
-`theory/Pitch.kt`, `theory/RingingStrings.kt`, `theory/HeldNote.kt` and
-`theory/SwiftF0.kt` are separate: a detector change made in one should be carried
-to the other and scored on the corpus in both.
+`theory/Pitch.kt`, `theory/RingingStrings.kt`, `theory/HeldNote.kt`,
+`theory/PitchSpeed.kt`, `theory/TurningString.kt` and `theory/SwiftF0.kt` are
+separate: a detector change made in one should be carried to the other and scored
+on the corpus in both.
 
 ## Licences
 

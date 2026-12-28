@@ -18,7 +18,7 @@ import androidx.compose.ui.res.painterResource
 import com.crsnow.skipjack.theory.Instruments
 import com.crsnow.skipjack.theory.MicResponse
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -106,7 +106,7 @@ private val InTune = Color(0xFF43A047)
 private val Near = Color(0xFFFB8C00)
 private val Off = Color(0xFFE53935)
 
-private fun centsColor(cents: Double) = when {
+internal fun centsColor(cents: Double) = when {
     abs(cents) <= 5 -> InTune
     abs(cents) <= 15 -> Near
     else -> Off
@@ -244,6 +244,16 @@ fun TunerScreen(
         if (now >= referenceUntil && tuned.update(reading?.takeIf { sure }, now / 1e9)) tunedNow = tuned.strings.toSet()
     }
 
+    // Feeling a string through the phone instead of hearing it is a test of its own, in place of the tuner while it's open.
+    val motion = LocalMotionInput.current
+    var motionTest by rememberSaveable { mutableStateOf(false) }
+    if (motionTest && motion != null) {
+        // Whichever string the microphone hears, not only one that was picked.
+        val heard = hz?.let { tunerReading(it, tuning, null, previous, referenceA, perString) }
+        MotionTest(motion, tuning, referenceA, perString, heard, sure, saver) { motionTest = false }
+        return
+    }
+
     val group = Instruments.groupOf(tuning)
     Scaffold(
         topBar = {
@@ -364,6 +374,13 @@ fun TunerScreen(
                             onRemove = onRemoveMicResponse,
                         )
                         if (canRecord) RecordSwitch(recording != null, recorded) { on -> if (on) startRecording() else stopRecording() }
+                    }
+                }
+                if (motion != null && input != null) {
+                    Row(Modifier.fillMaxWidth().clickable { motionTest = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Motion sensor test", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text("the string felt, not heard", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("  ▸", style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -516,7 +533,7 @@ private fun RecordSwitch(on: Boolean, seconds: Double, onChange: (Boolean) -> Un
     }
 }
 
-private fun clock(seconds: Double) = "%d:%02d".format(seconds.toInt() / 60, seconds.toInt() % 60)
+internal fun clock(seconds: Double) = "%d:%02d".format(seconds.toInt() / 60, seconds.toInt() % 60)
 
 /**
  * Concert pitch: A4 in Hz, a hertz or a tenth at a time, one of the usual ones (432,
@@ -559,7 +576,7 @@ fun ReferencePitch(hz: Double, onChange: (Double) -> Unit, match: PitchMatching?
 }
 
 /** Concert pitch as shown: to a tenth of a hertz, unless it's a whole number. */
-private fun referenceText(hz: Double) = (if (hz == Math.rint(hz)) "%.0f" else "%.1f").format(hz) + " Hz"
+internal fun referenceText(hz: Double) = (if (hz == Math.rint(hz)) "%.0f" else "%.1f").format(hz) + " Hz"
 
 /** Setting concert pitch from another instrument: whether it's listening for a note, what the last one did, and how to start and stop. */
 class PitchMatching(val listening: Boolean, val said: String?, val onStart: () -> Unit, val onStop: () -> Unit)
@@ -827,7 +844,14 @@ private const val STROBE_REFERENCE_HZ = 440.0
 /** −50 … +50 cents, with the in-tune band shaded and a needle at [cents] (none when nothing's heard), [alpha] dimmed. */
 @Composable
 private fun CentsMeter(cents: Double?, alpha: Float = 1f) {
-    val needle by animateFloatAsState((cents ?: 0.0).coerceIn(-50.0, 50.0).toFloat(), label = "needle")
+    // It appears where the note is, and glides from there from reading to reading.
+    val needle = remember { Animatable(0f) }
+    var shown by remember { mutableStateOf(false) }
+    val aim = cents?.coerceIn(-50.0, 50.0)?.toFloat()
+    LaunchedEffect(aim) {
+        if (aim != null) if (shown) needle.animateTo(aim) else needle.snapTo(aim)
+        shown = aim != null
+    }
     val scale = MaterialTheme.colorScheme.onSurfaceVariant
     val track = MaterialTheme.colorScheme.surfaceContainerHighest
     Canvas(Modifier.fillMaxWidth().height(48.dp)) {
@@ -839,10 +863,11 @@ private fun CentsMeter(cents: Double?, alpha: Float = 1f) {
             val long = c % 50 == 0
             drawLine(scale.copy(alpha = if (c == 0) 1f else 0.5f), Offset(x(c.toFloat()), mid + 9.dp.toPx()), Offset(x(c.toFloat()), mid + (if (long) 18 else 14).dp.toPx()), 1.5f.dp.toPx())
         }
-        if (cents != null) {
+        if (cents != null && shown) {
             val color = centsColor(cents).copy(alpha = alpha)
-            drawLine(color, Offset(x(needle), 0f), Offset(x(needle), mid + 8.dp.toPx()), 4.dp.toPx())
-            drawCircle(color, 6.dp.toPx(), Offset(x(needle), mid))
+            val at = x(needle.value)
+            drawLine(color, Offset(at, 0f), Offset(at, mid + 8.dp.toPx()), 4.dp.toPx())
+            drawCircle(color, 6.dp.toPx(), Offset(at, mid))
         }
     }
 }
