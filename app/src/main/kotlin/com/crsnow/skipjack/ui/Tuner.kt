@@ -250,7 +250,7 @@ fun TunerScreen(
             TopAppBar(title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Logo()
-                    Text("Skipjack Tuner")
+                    Text("Skipjack Tuner ${BuildConfig.VERSION_NAME}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             })
         },
