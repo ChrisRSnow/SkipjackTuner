@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.math.roundToInt
 
 /** Where the platform keeps settings, as text by key (the app's private preferences on Android). */
 interface SettingsStore {
@@ -25,9 +26,10 @@ class TunerSettingsRepository(private val store: SettingsStore) {
         get() = store.get(KEY_TUNING)?.takeIf { it.isNotEmpty() }
         set(value) = store.put(KEY_TUNING, value.orEmpty())
 
-    var referenceA: Int
-        get() = store.get(KEY_REFERENCE_A)?.toIntOrNull()?.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A) ?: 440
-        set(value) = store.put(KEY_REFERENCE_A, value.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A).toString())
+    var referenceA: Double
+        get() = store.get(KEY_REFERENCE_A)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A) ?: 440.0
+        // To a tenth of a hertz (0.4 cents); a whole number as it always was, which an earlier version can read.
+        set(value) = store.put(KEY_REFERENCE_A, ((value.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A) * 10).roundToInt() / 10.0).toString().removeSuffix(".0"))
 
     var thresholdDb: Int
         get() = store.get(KEY_THRESHOLD)?.toIntOrNull()?.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB) ?: TUNER_THRESHOLD_DB
@@ -103,7 +105,7 @@ data class SweetenPreset(val name: String, val cents: List<Double>) {
 /** What the tuner screen is set to: the tuning, concert pitch, microphone settings and the tuning's offsets. */
 data class TunerSettings(
     val tuning: Tuning,
-    val referenceA: Int,
+    val referenceA: Double,
     val thresholdDb: Int,
     val ignoreRoomTones: Boolean,
     /** For [tuning]'s instrument type, the top string first. */
@@ -135,7 +137,7 @@ class TunerViewModel(private val repository: TunerSettingsRepository) : ViewMode
         _settings.update { it.copy(tuning = tuning, sweeten = repository.sweetening(kind), presets = repository.sweetenPresets(kind)) }
     }
 
-    fun setReferenceA(hz: Int) {
+    fun setReferenceA(hz: Double) {
         repository.referenceA = hz
         _settings.update { it.copy(referenceA = repository.referenceA) }
     }

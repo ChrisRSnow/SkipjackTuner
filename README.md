@@ -20,6 +20,15 @@ the needle.
   phone microphone on a low E or a bass string) still reads true, a bright low
   string doesn't read sharp, and a mandolin fretted at the 12th reads as the note
   you hear.
+- **Keeps to the string just plucked** while another rings on. Two strings a fourth
+  or a fifth apart share a harmonic series, so a guitar's open B and E sounding
+  together can read as its low E. The tuner keeps what was sounding before each new
+  note and leaves it out, unless that string is plucked again
+  (`theory/RingingStrings.kt`). A new note is shown once two readings agree, so a
+  pluck's first moments no longer flash a wrong one.
+- **Holds a dying note's octave.** A string's odd harmonics often go first, and what's
+  left looks like the note an octave up. A note read steadily is kept until a pluck, a
+  louder sound or a stopped string says another was played (`theory/HeldNote.kt`).
 - **Ignores the room.** The gate follows the room's noise floor a third of an
   octave at a time, and the tuner measures the room's steady tones (mains hum, a
   fan, a light's buzz) between notes and leaves them out unless a string is
@@ -51,10 +60,11 @@ the needle.
   such as a phone's low end, by up to 20 dB. It changes how partials at different
   pitches compare, not where they are, so the pitch read stays the same
   (`theory/MicResponse.kt`).
-- **Concert pitch** from A = 415 to 466 Hz (432, 440, 442 and 443 a tap away),
-  and a **sensitivity** slider for how far a sound must stand over the room's
-  noise to count as a note (30 dB usually), beside how loud the loudest sound is
-  right now.
+- **Concert pitch** from A = 415 to 466 Hz in tenths of a hertz (415, 432, 440, 442
+  and 443 a tap away), or from another instrument: *Listen*, play any note on it, and
+  the tuner works out its A (`theory/PitchMatch.kt`).
+- A **sensitivity** slider for how far a sound must stand over the room's noise to
+  count as a note (30 dB usually), beside how loud the loudest sound is right now.
 - The instrument and its tuning are picked from two menus at the top.
 - The screen stays on while the tuner is open, and it shows over the lock
   screen. The instrument and settings are kept between launches.
@@ -107,13 +117,20 @@ time to settle. Results go in `$CORPUS/results/`. Notes are split 70/30 into
 `-Pskipjack.corpus.*` properties score another room's noise (`.noise=<file>`),
 sensitivity (`.sensitivity=<dB>`), a lead-in of room before each note
 (`.lead=<s>`), ignoring room tones (`.roomtones=ignore`), and the SwiftF0 check
-(`.swiftf0=off`, `.vetoearly=<confidence>`, `.veto=<confidence>`).
+(`.swiftf0=off`, `.vetoearly=<confidence>`, `.veto=<confidence>`). `.every=<n>`
+takes every nth note only, and `.notes=<text,…>` those with any of these in their
+name, for a quick look: the whole corpus takes minutes.
 `-Pskipjack.corpus.strobe=<cents>` scores the strobe instead (`CorpusTest.strobe`,
 written to `results/strobe.txt`): each note's target that many cents from its
 measured pitch, and over half-second windows where the note band is drawn clearly,
 how far the pitch its drift says is from the pitch measured there, beside the 1st
 partial's own band and the needle. `.strobetrust=<trust>[:<dB>],…` adds note bands
 with other settings of `Strobe.stiffnessTrust` and `Strobe.firstAloneDb`.
+`-Pskipjack.corpus.repluck=<s>` scores what's played while a note still rings
+(`CorpusTest.replucks`, written to `results/repluck.txt`), that long after its pluck:
+the next string, the first one again over it, an octave up or down on the same string,
+an octave pair, a retuned string, a peg being turned and more (`.kinds=<name,…>` picks
+among them), with a list of the notes that read wrong.
 
 ### Testing on a phone
 
@@ -136,7 +153,9 @@ which saves a WAV of a room's noise for the corpus's phone conditions.
 ## Layout
 
 - `theory/` — plain Kotlin, unit-tested on the JVM: `Pitch.kt` (the detector,
-  tracker and readings), `SwiftF0.kt` (the second opinion), `Instruments.kt`
+  tracker and readings), `RingingStrings.kt` (which note to read when two strings
+  sound), `HeldNote.kt` (keeping a fading note's octave), `SwiftF0.kt` (the second
+  opinion), `PitchMatch.kt` (another instrument's concert pitch), `Instruments.kt`
   (what it tunes), `MicResponse.kt` (a microphone calibration file), `Tuning.kt`,
   `Note.kt`, `PluckSynth.kt` (the reference tones).
 - `ui/` — three layers kept apart:
@@ -168,8 +187,9 @@ python3 tools/icon.py /tmp/skipjack-icon app/src/main/res
 
 Skipjack started from NeckScape-Navigator 1.11.0 (commit 09788af), whose history
 holds how the tuner got here. NeckScape keeps its own tuner, so the two copies of
-`theory/Pitch.kt` and `theory/SwiftF0.kt` are separate: a detector change made in
-one should be carried to the other and scored on the corpus in both.
+`theory/Pitch.kt`, `theory/RingingStrings.kt`, `theory/HeldNote.kt` and
+`theory/SwiftF0.kt` are separate: a detector change made in one should be carried
+to the other and scored on the corpus in both.
 
 ## Licences
 
