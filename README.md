@@ -24,7 +24,9 @@ the needle.
   or a fifth apart share a harmonic series, so a guitar's open B and E sounding
   together can read as its low E. The tuner keeps what was sounding before each new
   note and leaves it out, unless that string is plucked again
-  (`theory/RingingStrings.kt`). A new note is shown once two readings agree, so a
+  (`theory/RingingStrings.kt`). A string plucked an octave or a twelfth over one still
+  ringing shares all its harmonics with it: it's told apart as only those get louder,
+  where the ringing string's others fade. A new note is shown once two readings agree, so a
   pluck's first moments no longer flash a wrong one.
 - **Holds a dying note's octave.** A string's odd harmonics often go first, and what's
   left looks like the note an octave up. A note read steadily is kept until a pluck, a
@@ -129,7 +131,7 @@ with other settings of `Strobe.stiffnessTrust` and `Strobe.firstAloneDb`.
 `-Pskipjack.corpus.repluck=<s>` scores what's played while a note still rings
 (`CorpusTest.replucks`, written to `results/repluck.txt`), that long after its pluck:
 the next string, the first one again over it, an octave up or down on the same string,
-an octave pair, a retuned string, a peg being turned and more (`.kinds=<name,…>` picks
+an octave or a twelfth over it, an octave under it, the same string again, a retuned string, a peg being turned and more (`.kinds=<name,…>` picks
 among them), with a list of the notes that read wrong.
 
 ### Testing on a phone
